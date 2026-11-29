@@ -1,0 +1,39 @@
+name: full-spelling-teaches-its-abbreviation
+steps:
+  # 全拼 "tijiao" 选中“提交”，除 pick/tijiao 外还写一条 pick/tj，
+  # 让缩写 "tj" 也能把“提交”当常用词。
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: tijiao
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 提交, score: 510000, source: dict, words: 1 }
+        - { text: 提价, score: 509000, source: dict, words: 1 }
+    expect:
+      state: { last_raw: tijiao, last_text: 提交 }
+
+  - event: { type: text, text: tj }
+    workspace:
+      plugin/pime-pinyin-parse/raw: tj
+      plugin/pime-pinyin-translate/candidates:
+        # 差距 11000：仅近来加分（4000）不够，需要缩写学习分（20000）。
+        - { text: 提价, score: 510000, source: dict, words: 1 }
+        - { text: 提交, score: 499000, source: dict, words: 1 }
+# “提交”原本排在后面，缩写学习分把它顶到首位并标注“常用”。
+    expect:
+      first_candidate: { text: 提交, comment: 常用 }
+
+  # 选词后 5 秒内退格，全拼与缩写两条学习记录一起撤销。
+  - event: { type: key, text: "" }
+    workspace:
+      plugin/pime-keymap-default/action: backspace
+    expect:
+      handled: false
+
+  - event: { type: text, text: tj }
+    workspace:
+      plugin/pime-pinyin-parse/raw: tj
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 提价, score: 500000, source: dict, words: 1 }
+        - { text: 提交, score: 499000, source: dict, words: 1 }
+    expect:
+      first_candidate: { text: 提价 }

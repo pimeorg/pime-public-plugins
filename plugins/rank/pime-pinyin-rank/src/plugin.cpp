@@ -5,6 +5,7 @@
  *   - short-word boost (1-2 characters),
  *   - long-word cohesion (single dictionary word of 3+ characters),
  *   - learned choice for the current reading ("pick/<raw>" in the KV store),
+ *   - the abbreviation of a reading learned at full spelling ("pick/<initials>"),
  *   - recency of the user's last use of the exact text ("last/<text>"),
  *   - a small per-domain term list selected by settings.profile.
  *
@@ -22,6 +23,7 @@
 
 #include <pimeplug/cbor.hpp>
 #include <pimeplug/host.hpp>
+#include <pimeplug/pinyin.hpp>
 #include <pimeplug/text.hpp>
 #include <pimeplug/utf8.hpp>
 #include <pimeplug/workspace.hpp>
@@ -198,6 +200,47 @@ void make_key(const char* prefix, const char* text, uint32_t len, char* out,
     *out_len = n;
 }
 
+/* Initials of a letter-only reading, split the way the parser displays it
+ * (greedy longest syllable): "tijiao" -> "tj", "zhongguo" -> "zg". Returns the
+ * number of syllables so callers can skip single-syllable readings, whose
+ * one-letter key is too broad to learn from. */
+uint32_t initial_key(const char* raw, uint32_t raw_len, char* out,
+                     uint32_t* out_len) {
+    uint32_t n = 0;
+    uint32_t syllables = 0;
+    uint32_t i = 0;
+    while (i < raw_len) {
+        if (raw[i] == '\'') {
+            ++i;
+            continue;
+        }
+        /* v-mode and mixed input are not pinyin. */
+        if (!((raw[i] >= 'a' && raw[i] <= 'z') ||
+              (raw[i] >= 'A' && raw[i] <= 'Z')))
+            return 0;
+        uint32_t best = 0;
+        uint32_t limit = raw_len - i;
+        if (limit > 6) limit = 6;
+        for (uint32_t len = limit; len >= 1; --len) {
+            if (is_syllable(raw + i, len)) {
+                best = len;
+                break;
+            }
+        }
+        if (best == 0) {
+            const uint32_t rest = raw_len - i;
+            best = (rest <= 6 && is_syllable_prefix(raw + i, rest)) ? rest : 1;
+        }
+        /* zh/ch/sh already type as one letter, so the first byte is the
+         * initial of any syllable. */
+        out[n++] = raw[i];
+        ++syllables;
+        i += best;
+    }
+    *out_len = n;
+    return syllables;
+}
+
 bool term_in(const char* const* terms, const char* text, uint32_t len) {
     for (uint32_t i = 0; terms[i]; ++i) {
         if (text_is(text, len, terms[i])) return true;
@@ -301,14 +344,24 @@ void learn_selection(Candidate* list, uint32_t count, uint64_t index,
                      LastPick* pick) {
     if (index >= count || list[index].len == 0 || list[index].len > kMaxKey)
         return;
-    if (raw_len > 0) {
-        char key[kMaxKey];
-        uint32_t key_len = 0;
-        make_key("pick/", raw, raw_len, key, &key_len);
-        store_set(key, key_len, list[index].text, list[index].len);
-    }
     char key[kMaxKey];
     uint32_t key_len = 0;
+    if (raw_len > 0) {
+        make_key("pick/", raw, raw_len, key, &key_len);
+        store_set(key, key_len, list[index].text, list[index].len);
+
+        /* The full spelling also teaches its abbreviation, so committing
+         * 提交 at "tijiao" makes "tj" prefer it too. One-syllable readings
+         * would produce a single-letter key that says nothing useful. */
+        char initials[kMaxRaw];
+        uint32_t initials_len = 0;
+        if (initial_key(raw, raw_len, initials, &initials_len) >= 2 &&
+            !(initials_len == raw_len &&
+              Frame::equal(initials, initials_len, raw, raw_len))) {
+            make_key("pick/", initials, initials_len, key, &key_len);
+            store_set(key, key_len, list[index].text, list[index].len);
+        }
+    }
     make_key("last/", list[index].text, list[index].len, key, &key_len);
     char stamp[24];
     const uint32_t stamp_len = format_uint(now, stamp, sizeof(stamp));
@@ -338,6 +391,24 @@ void undo_selection(const LastPick& pick, uint64_t now, LastPick* cleared) {
         !Frame::equal(value, value_len, pick.text, pick.text_len))
         return;
     store_del(key, key_len);
+
+    /* The abbreviation written alongside a full-spelling pick is this
+     * commit's work too; remove it only while it still names the same word. */
+    char initials[kMaxRaw];
+    uint32_t initials_len = 0;
+    if (pick.raw_len > 0 &&
+        initial_key(pick.raw, pick.raw_len, initials, &initials_len) >= 2 &&
+        !(initials_len == pick.raw_len &&
+          Frame::equal(initials, initials_len, pick.raw, pick.raw_len))) {
+        make_key("pick/", initials, initials_len, key, &key_len);
+        value_len = 0;
+        found = false;
+        if (store_get(key, key_len, value, sizeof(value), &value_len, &found) &&
+            found && value_len == pick.text_len &&
+            Frame::equal(value, value_len, pick.text, pick.text_len))
+            store_del(key, key_len);
+    }
+
     make_key("last/", pick.text, pick.text_len, key, &key_len);
     store_del(key, key_len);
     *cleared = LastPick{};

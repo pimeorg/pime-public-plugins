@@ -19,8 +19,8 @@ plugins:
   version: 1.5.1
   code_hash: sha256:652d5b4c09c102059506283054dbf5572295a1605f16c1c26ffdb66a77a40a3c
 - id: pime-pinyin-rank
-  version: 1.4.1
-  code_hash: sha256:830fc917ef13793c6be68178594b269816b1ab8f9a9adf475692dc49c9ea31cc
+  version: 1.4.2
+  code_hash: sha256:e1b9a6d7f77fb82a8668c56538349cad2ae14e438ab74bedfbe4c4e716b171cb
 - id: pime-special-candidates
   version: 1.0.0
   code_hash: sha256:fe90d8a425170c2996c203062291bdf31ff442519c5a477e4fe046ffa2d4cd43

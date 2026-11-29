@@ -10,7 +10,9 @@
    - `words == 1` 且长度 ≥ 3 的整词加 `cohesion_boost`（长词内聚）。
 3. 个性化加分（可分别关闭）：
    - **学习**：读取 `pick/<raw>`。键等于当前 raw 时加 `learn_boost`，
-     当前 raw 是其前缀时加一半；命中的候选注释为“常用”。
+     当前 raw 是其前缀时加一半；命中的候选注释为“常用”。全拼选词时还会按
+     音节首字母额外写一条 `pick/<initials>`（`tijiao` → `tj`），让简拼也能
+     优先这个已学会的词。
    - **用户词典**：扫描 `usr/<raw>\x1f*`，把学过的词（含连续造词）注入候选或
      加权，`user_boost + count*500`；注释“自造”。
    - **热词**：`hot/<text>` 有权重时加 `hotword_boost + weight`；注释“热词”。
@@ -33,14 +35,16 @@
 | 键 | 值 |
 |---|---|
 | `pick/<raw>` | 被选文本 |
+| `pick/<initials>` | 全拼选词时按音节首字母写的简拼键（至少两个音节时才写） |
 | `last/<text>` | 选择时的墙上毫秒 |
 | `usr/<raw>\x1f<text>` | `<count>:<day>`，按 `decay_days` 折半 |
 
 连续造词：连续提交两个及以上单字（码串为纯字母）时，把拼接词按拼接码串写入
 `usr/<concatenated-raw>\x1f<word>`，下次输入该码串即可召回。
 
-选词后 5 秒内按退格会删除 `pick/`、`last/` 并回退 `usr/` 计数（退格撤销），
-并清空 state。排序先于学习，保证 `index` 对应的就是刚才展示的那一行。
+选词后 5 秒内按退格会删除 `pick/`（含同一次写入的简拼键）、`last/` 并回退
+`usr/` 计数（退格撤销），并清空 state。排序先于学习，保证 `index` 对应的就是
+刚才展示的那一行。
 
 当链上存在合并视图（`pime-shape-translate` / `pime-shortcuts` /
 `pime-hans-hant` / `pime-special-candidates` 任一有候选）时，展示的数组不是本插件
