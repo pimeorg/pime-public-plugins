@@ -12,6 +12,7 @@
 |---|---|---|
 | `plugin/pime-pinyin-parse/raw` | pime-pinyin-parse | 用户输入的原始字母串（主输入）；翻译不依赖单一预切分 |
 | `plugin/pime-pinyin-parse/corrected` | pime-pinyin-parse | 纠错读法（可选）；与字面读法比较后择优 |
+| `plugin/pime-pinyin-parse/corrections` | pime-pinyin-parse | 同档纠错读法数组；各自建格后取词典最高分，缺省时回退 `corrected` |
 | `plugin/pime-pinyin-parse/syllables` | pime-pinyin-parse | 回退：没有 `raw` 时把各段拼回字母串 |
 
 `pime-pinyin-parse` 仍会输出显示用的切分（完整音节、尾部半音节、单字母），但
@@ -73,6 +74,10 @@ UI 可以把它当作“次优整句”单独提供。
 | `sentence` | 次优整句（第二条多词路径） |
 | `raw` | 原字母透传（英文/非拼音输入） |
 | `corrected` | 纠正读法的候选（仅在纠正胜出时出现） |
+
+纠正读法可来多个：parse 的 `corrections` 数组里每条同档读法都会建一次格，
+取词典分数最高者（`corrected` 单条作为旧生产者的回退）。所以结构平票的
+`wishi` 会由词典选中 `woshi`（我是），而不是 `waishi`/`wushi`（外食/五十）。
 
 纠正读法只有在比字面读法高 `6000` 分以上才取代字面读法；若字面首选本身就是
 覆盖整串的**单个词条**（`words == 1`，如 `xxie → 谢谢`、`xiee → 邪恶`）则不做

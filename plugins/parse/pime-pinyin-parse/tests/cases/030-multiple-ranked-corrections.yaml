@@ -1,0 +1,9 @@
+name: equally-ranked-corrections-handed-to-translate
+# wi 的 i 换成邻键 o / u 都能成音节（wo shi / wu shi），结构上平票，
+# parse 不再自己拍板：把同档读法都放进 corrections，交给 translate 用词典挑。
+event: { type: text, text: wishi }
+expect:
+  handled: true
+  workspace:
+    - { k: corrected, v: wushi }
+    - { k: corrections, v: [wushi, woshi] }

@@ -1,6 +1,6 @@
 description: 全拼词典翻译：音节串查词典，产出候选与分数
 id: pime-pinyin-translate
-version: 1.5.1
+version: 1.6.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -24,7 +24,7 @@ limits:
   candidates_max: 640
   scratch_bytes: 16384
   max_frame_bytes: 65536
-budget: { sync_us: 300, async_ms: 20 }
+budget: { sync_us: 600, async_ms: 20 }
 settings:
   - { key: max_candidates, type: int, default: 640, min: 1, max: 640 }
   - { key: fuzzy, type: bool, default: true }

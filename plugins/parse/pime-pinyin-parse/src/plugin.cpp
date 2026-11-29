@@ -31,6 +31,10 @@ constexpr uint32_t kScratchBytes = 16384;
 constexpr uint32_t kMaxBuffer = 96;
 constexpr uint32_t kMaxSegments = 32;
 constexpr uint32_t kMaxMarks = 8;
+/* How many equally-ranked corrected readings are handed to translate. Several
+ * single-key readings can tie structurally ("wishi" -> "woshi"/"wushi"); only
+ * the dictionary can pick between them, so the whole tier is passed along. */
+constexpr uint32_t kMaxAlts = 6;
 constexpr uint32_t kCorrectLimit = 24;
 constexpr uint32_t kMaxSyllable = 6;
 constexpr uint32_t kMaxSearchNodes = 6000;
@@ -166,6 +170,12 @@ struct Correction {
     uint32_t edits_count = 0;
     EditMark edits[kMaxMarks];
     bool valid = false;
+    /* Equally-ranked alternative spellings (including `text` as the first
+     * entry when the search produced them). translate scores each with its
+     * dictionary instead of trusting the search's arbitrary tie-break. */
+    uint8_t alt_count = 0;
+    char alts[kMaxAlts][kMaxBuffer];
+    uint8_t alt_len[kMaxAlts] = {};
 };
 
 uint32_t segment(const char* buffer, uint32_t len, Segment* out,
@@ -249,15 +259,18 @@ uint32_t common_prefix(const char* a, const char* b, uint32_t len) {
 
 /* Preference among equally long common prefixes and equal edit counts:
  * a doubled key (deleted, but not here — that uses rank 0) is the strongest
- * signal, then a swap, a missing letter, an extra letter, and last a key that
- * is merely a QWERTY neighbour. The neighbour table is a weak prior; the host
- * supplies physical tap evidence separately. */
+ * signal, then a swap, a wrong-but-adjacent key (a physical slip), an extra
+ * key, and last a skipped/inserted letter. Insertion is the weakest prior: it
+ * has no physical evidence and each skipped vowel can invent a different
+ * syllable ("wi" -> "wai"/"wei"), so a neighbouring-key substitution that
+ * yields a syllable ("wi" -> "wo") should win. The neighbour table is still a
+ * prior — the host supplies physical tap evidence separately. */
 uint8_t rank_of(uint8_t type) {
     switch (type) {
         case 1: return 1; /* swap */
-        case 3: return 2; /* insert */
-        case 2: return 3; /* delete */
-        case 4: return 4; /* built-in neighbour */
+        case 4: return 2; /* neighbouring key (substitution) */
+        case 2: return 3; /* delete (extra key) */
+        case 3: return 4; /* insert (missing letter) */
         default: return 4;
     }
 }
@@ -285,6 +298,9 @@ bool neighbour_correction(const char* buffer, uint32_t len, char alt,
         out->edits_count = 1;
         out->edits[0] = EditMark{4, i, i + 1};
         out->valid = true;
+        out->alt_count = 1;
+        for (uint32_t k = 0; k < len; ++k) out->alts[0][k] = candidate[k];
+        out->alt_len[0] = static_cast<uint8_t>(len);
     }
     return found;
 }
@@ -349,6 +365,20 @@ class CorrectionSearch {
 
     void record();
 
+    /* Append `s` to the equally-ranked alternative set, skipping duplicates.
+     * The set is reset whenever a strictly better reading is found. */
+    void push_alt(const char* s, uint32_t n) {
+        if (n == 0 || n > kMaxBuffer) return;
+        for (uint32_t i = 0; i < best_->alt_count; ++i)
+            if (best_->alt_len[i] == n &&
+                Frame::equal(best_->alts[i], n, s, n))
+                return;
+        if (best_->alt_count >= kMaxAlts) return;
+        for (uint32_t k = 0; k < n; ++k) best_->alts[best_->alt_count][k] = s[k];
+        best_->alt_len[best_->alt_count] = static_cast<uint8_t>(n);
+        ++best_->alt_count;
+    }
+
     /* An unedited trailing initial may finish the reading ("xxiex" -> "xiex"
      * = 谢谢). It carries no edit, so it cannot turn a readable abbreviation
      * into a correction on its own. */
@@ -376,37 +406,46 @@ class CorrectionSearch {
     uint32_t best_edits_ = 0;
     uint32_t best_prefix_ = 0;
     uint32_t best_rank_ = 0;
+    uint32_t best_len_ = 0;
 };
 
 void CorrectionSearch::record() {
     if (edit_count_ == 0 || out_len_ == 0) return;
     const uint32_t span = out_len_ < len_ ? out_len_ : len_;
     const uint32_t prefix = common_prefix(out_, input_, span);
-    bool take = false;
+
+    bool better = false;
+    bool tie = false;
     if (!found_) {
-        take = true;
-    } else if (edit_count_ < best_edits_) {
-        take = true;
-    } else if (edit_count_ == best_edits_) {
-        if (prefix > best_prefix_) {
-            take = true;
-        } else if (prefix == best_prefix_ && rank_sum_ < best_rank_) {
-            take = true;
-        } else if (prefix == best_prefix_ && rank_sum_ == best_rank_ &&
-                   out_len_ < best_->len) {
-            take = true;
-        }
+        better = true;
+    } else if (edit_count_ != best_edits_) {
+        better = edit_count_ < best_edits_;
+    } else if (prefix != best_prefix_) {
+        better = prefix > best_prefix_;
+    } else if (rank_sum_ != best_rank_) {
+        better = rank_sum_ < best_rank_;
+    } else if (out_len_ != best_len_) {
+        better = out_len_ < best_len_;
+    } else {
+        tie = true;
     }
-    if (!take) return;
-    found_ = true;
-    best_edits_ = edit_count_;
-    best_prefix_ = prefix;
-    best_rank_ = rank_sum_;
-    best_->len = out_len_;
-    for (uint32_t k = 0; k < out_len_; ++k) best_->text[k] = out_[k];
-    best_->edits_count = edit_count_;
-    for (uint32_t k = 0; k < edit_count_; ++k) best_->edits[k] = edits_[k];
-    best_->valid = true;
+
+    if (better) {
+        found_ = true;
+        best_edits_ = edit_count_;
+        best_prefix_ = prefix;
+        best_rank_ = rank_sum_;
+        best_len_ = out_len_;
+        best_->len = out_len_;
+        for (uint32_t k = 0; k < out_len_; ++k) best_->text[k] = out_[k];
+        best_->edits_count = edit_count_;
+        for (uint32_t k = 0; k < edit_count_; ++k) best_->edits[k] = edits_[k];
+        best_->valid = true;
+        best_->alt_count = 0;
+        push_alt(out_, out_len_);
+    } else if (tie) {
+        push_alt(out_, out_len_);
+    }
 }
 
 void CorrectionSearch::walk(uint32_t pos) {
@@ -677,7 +716,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.text(original, commit_phase ? 0 : original_len);
 
     w.key("workspace");
-    w.map(7);
+    w.map(8);
     w.key("raw");
     w.text(buffer, len);
     w.key("input");
@@ -690,6 +729,17 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.text(correction->text, correction->len);
     else
         w.text("", 0);
+    /* Every equally-ranked reading, for translate to score against its
+     * dictionary ("wishi" ties "woshi"/"wushi"). `corrected` stays the search's
+     * own pick so older consumers keep working. */
+    w.key("corrections");
+    if (correction && correction->valid && correction->alt_count > 0) {
+        w.array(correction->alt_count);
+        for (uint32_t i = 0; i < correction->alt_count; ++i)
+            w.text(correction->alts[i], correction->alt_len[i]);
+    } else {
+        w.array(0);
+    }
     w.key("syllables");
     w.array(len > 0 ? segment_count : 0);
     for (uint32_t i = 0; i < segment_count && len > 0; ++i)

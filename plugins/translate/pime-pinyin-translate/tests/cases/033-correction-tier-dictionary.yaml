@@ -1,0 +1,11 @@
+name: correction-tier-picks-dictionary-word
+event: { type: text, text: wishi }
+workspace:
+  plugin/pime-pinyin-parse/raw: wishi
+  plugin/pime-pinyin-parse/corrected: wushi
+  plugin/pime-pinyin-parse/corrections: [wushi, woshi]
+# 结构平票时按词典选：wushi（五十）分数低于 woshi（我是），
+# 纠正读法取 woshi → 我是，而不是 parse 自己拍的 wushi。
+expect:
+  handled: true
+  first_candidate: { text: 我是, source: corrected }

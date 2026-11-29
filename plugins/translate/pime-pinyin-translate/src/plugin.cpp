@@ -55,6 +55,9 @@ constexpr uint32_t kMaxDirect = 640;
 constexpr uint32_t kBeam = 16;
 constexpr uint32_t kEdgesPerSpan = 24;
 constexpr uint32_t kPathBytes = 96;
+/* Upper bound on equally-ranked corrected readings parsed out of the
+ * workspace; each gets a full lattice, so keep it small. */
+constexpr uint32_t kMaxCorrections = 8;
 constexpr uint32_t kCollocationBytes = 2 * 1024 * 1024;
 constexpr uint32_t kCollocationSlots = 65536;
 
@@ -1437,30 +1440,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     /* Auto-correction is an alternative reading, not a rewrite: the literal
      * keys have their own lattice ("xxie" -> 谢谢), and the corrected spelling
-     * only takes over when it is clearly better. */
-    Built& fixed = g_fixed;
-    fixed.count = 0;
-    fixed.best = 0;
-    char corrected[kMaxInputBytes];
-    const uint32_t corrected_len = read_corrected(frame, corrected,
-                                                  sizeof(corrected));
-    if (corrected_len > 0 &&
-        !(corrected_len == g_input_len &&
-          Frame::equal(corrected, corrected_len, g_input, g_input_len))) {
-        g_input_len = 0;
-        g_tail_len = 0;
-        g_mixed_raw_len = 0;
-        for (uint32_t i = 0; i < corrected_len; ++i)
-            append_letter(corrected[i]);
-        if (g_input_len > 0) {
-            compose();
-            build_candidates(&fixed, false);
-            for (uint32_t i = 0; i < fixed.count; ++i)
-                fixed.list[i].source = "corrected";
-        }
-    }
-
-    /* A strong single entry covers the whole input: that is deliberate, never
+     * only takes over when it is clearly better.
+     *
+     * A strong single entry covers the whole input: that is deliberate, never
      * delete letters to turn it into another word. A rare whole-input phrase
      * from the expanded dictionary does not get that veto; it is compared
      * after adding back the per-letter word bonus the shorter corrected input
@@ -1470,6 +1452,91 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool strong_literal_word =
         literal_whole_word && literal_word_score >= kProtectMinEntryScore;
     const bool weak_literal_word = literal_whole_word && !strong_literal_word;
+
+    /* Snapshot the typed letters; the correction lattices overwrite g_input. */
+    char raw[kMaxInputBytes];
+    const uint32_t raw_len = g_input_len;
+    for (uint32_t i = 0; i < raw_len; ++i) raw[i] = g_input[i];
+
+    /* Parse now hands over every equally-ranked reading ("wishi" ties
+     * "woshi"/"wushi"); older producers only fill `corrected`. */
+    char corrections[kMaxCorrections][kMaxInputBytes];
+    uint32_t correction_count = 0;
+    {
+        WorkspaceKey ckey = full_key(kParseId, "corrections");
+        ArrayView array = ArrayView::of(frame.workspace_value(ckey.text));
+        if (array.valid) {
+            for (uint64_t i = 0;
+                 i < array.count && correction_count < kMaxCorrections; ++i) {
+                const char* part = nullptr;
+                uint32_t part_len = 0;
+                if (!span_text(array.at(i), &part, &part_len)) continue;
+                if (part_len == 0 || part_len >= kMaxInputBytes) continue;
+                for (uint32_t k = 0; k < part_len; ++k)
+                    corrections[correction_count][k] = lower_ascii(part[k]);
+                corrections[correction_count][part_len] = '\0';
+                ++correction_count;
+            }
+        }
+        if (correction_count == 0) {
+            char one[kMaxInputBytes];
+            const uint32_t one_len = read_corrected(frame, one, sizeof(one));
+            if (one_len > 0) {
+                for (uint32_t k = 0; k < one_len; ++k) corrections[0][k] = one[k];
+                corrections[0][one_len] = '\0';
+                correction_count = 1;
+            }
+        }
+    }
+
+    /* Build a lattice per reading and keep the highest-scoring one; only the
+     * dictionary can settle cases the syllable search ties. Score with the
+     * same short-input word bonus the final decision applies. */
+    Built& fixed = g_fixed;
+    fixed.count = 0;
+    fixed.best = 0;
+    char best_corr[kMaxInputBytes];
+    uint32_t best_corr_len = 0;
+    int64_t best_corr_score = 0;
+    bool have_corr = false;
+    for (uint32_t ci = 0; ci < correction_count; ++ci) {
+        uint32_t cand_len = 0;
+        while (corrections[ci][cand_len]) ++cand_len;
+        if (cand_len == 0) continue;
+        if (cand_len == raw_len &&
+            Frame::equal(corrections[ci], cand_len, raw, raw_len))
+            continue; /* the correction is the typed string itself */
+        g_input_len = 0;
+        g_tail_len = 0;
+        g_mixed_raw_len = 0;
+        for (uint32_t i = 0; i < cand_len; ++i) append_letter(corrections[ci][i]);
+        if (g_input_len == 0) continue;
+        compose();
+        build_candidates(&fixed, false);
+        if (fixed.count == 0) continue;
+        int64_t score = fixed.best;
+        if (weak_literal_word && literal_len > cand_len)
+            score += static_cast<int64_t>(kWordBonus) *
+                     static_cast<int64_t>(literal_len - cand_len);
+        if (!have_corr || score > best_corr_score) {
+            have_corr = true;
+            best_corr_score = score;
+            best_corr_len = cand_len;
+            for (uint32_t k = 0; k < cand_len; ++k) best_corr[k] = corrections[ci][k];
+        }
+    }
+    uint32_t corrected_len = 0;
+    if (have_corr) {
+        corrected_len = best_corr_len;
+        g_input_len = 0;
+        g_tail_len = 0;
+        g_mixed_raw_len = 0;
+        for (uint32_t i = 0; i < corrected_len; ++i) append_letter(best_corr[i]);
+        compose();
+        build_candidates(&fixed, false);
+        for (uint32_t i = 0; i < fixed.count; ++i)
+            fixed.list[i].source = "corrected";
+    }
     int64_t fixed_best = fixed.best;
     if (weak_literal_word && corrected_len > 0 && literal_len > corrected_len)
         fixed_best += static_cast<int64_t>(kWordBonus) *

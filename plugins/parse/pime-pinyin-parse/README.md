@@ -48,7 +48,10 @@
 | 多处 | `dnaewi` → `danwei`、`gogzuuo` → `gongzuo` |
 
 多个候选按“编辑次数 → 保留的输入前缀长度 → 编辑类型”排序；同一条修正拼写
-从多条路径走到时只保留一条。
+从多条路径走到时只保留一条。编辑类型里“邻键替换”优先于“插入漏字”，因为
+插入没有物理证据、容易凭空造音节。
+排序后仍平票的读法（如 `wishi` 的 `wo`/`wu` 都能由 i 换邻键得到）不丢，全部
+写进 `corrections` 交给 translate 用词典定，`corrected` 只是搜索的首选。
 
 ## Workspace
 
@@ -58,7 +61,8 @@
 |---|---|---|
 | `plugin/pime-pinyin-parse/raw` | text | **用户实际输入**的字母串（预编辑原样显示，不静默改字） |
 | `plugin/pime-pinyin-parse/input` | text | 同 `raw`（兼容旧消费方） |
-| `plugin/pime-pinyin-parse/corrected` | text | 纠正后的读法（无纠正时为空），translate 拿来比较 |
+| `plugin/pime-pinyin-parse/corrected` | text | 纠正后的读法（无纠正时为空），translate 拿来比较；搜索自己的首选 |
+| `plugin/pime-pinyin-parse/corrections` | array<text> | 同档（同编辑次数、同编辑类型）的纠正读法，如 `wishi` 的 `[wushi, woshi]`；translate 用词典在其中挑最优 |
 | `plugin/pime-pinyin-parse/syllables` | array<text> | 原始输入的最大匹配切分，如 `["ni","hao"]` |
 | `plugin/pime-pinyin-parse/marks` | array<map> | 纠正标记 `{type, start, end}`（一处一条），偏移相对 `input` |
 | `plugin/pime-pinyin-parse/complete` | bool | 原始字母串能否完整切成音节（`ni`/`nihao` 为 true，`goo`/`hel`/`nh` 为 false；v-mode 恒为 false） |
