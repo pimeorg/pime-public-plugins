@@ -1,0 +1,10 @@
+name: correct-one-typo-per-syllable
+# 相邻颠倒分别落在两个音节里，单次编辑修不好；按音节预算两处。
+event: { type: text, text: dnaewi }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: dnaewi }
+    - { k: corrected, v: danwei }
+    - { k: marks, v: [ { type: swap, start: 1, end: 3 },
+                       { type: swap, start: 3, end: 5 } ] }

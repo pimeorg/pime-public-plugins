@@ -1,0 +1,9 @@
+name: shared-letter-at-syllable-boundary
+# zhong guo 打成 zhonguo：交界处只按了一次 g，补齐后仍是两个完整音节。
+event: { type: text, text: zhonguo }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: zhonguo }
+    - { k: corrected, v: zhongguo }
+    - { k: marks, v: [ { type: insert, start: 5, end: 5 } ] }

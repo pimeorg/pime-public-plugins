@@ -18,8 +18,6 @@
  */
 #include <pime/plugin_api.h>
 
-#include <pimeplug/memory.hpp>
-
 #include <pimeplug/cbor.hpp>
 #include <pimeplug/commands.hpp>
 #include <pimeplug/pinyin.hpp>
@@ -34,11 +32,118 @@ constexpr uint32_t kMaxBuffer = 96;
 constexpr uint32_t kMaxSegments = 32;
 constexpr uint32_t kMaxMarks = 8;
 constexpr uint32_t kCorrectLimit = 24;
+constexpr uint32_t kMaxSyllable = 6;
+constexpr uint32_t kMaxSearchNodes = 6000;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
 bool g_auto_correct = true;
 bool g_tap_correct = true;
+
+/* Syllable membership is tested hundreds of times per correction; the shared
+ * is_syllable() walks the whole ~400-entry table each time. Build a small
+ * open-addressed index from the same list once, so a lookup is a couple of
+ * probes instead of thousands of byte compares. */
+constexpr uint32_t kSyllableSlots = 1024;
+constexpr uint32_t kEmptySlot = 0xffffffffu;
+uint32_t g_syllable_slots[kSyllableSlots];
+bool g_syllable_index = false;
+
+uint32_t syllable_hash(const char* text, uint32_t len) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint8_t>(text[i]);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+uint32_t syllable_length_at(uint32_t offset) {
+    const char* list = syllable_list();
+    uint32_t n = 0;
+    while (list[offset + n] && list[offset + n] != ' ') ++n;
+    return n;
+}
+
+void build_syllable_index() {
+    for (uint32_t i = 0; i < kSyllableSlots; ++i) g_syllable_slots[i] = kEmptySlot;
+    const char* list = syllable_list();
+    uint32_t i = 0;
+    while (list[i]) {
+        while (list[i] == ' ') ++i;
+        if (!list[i]) break;
+        const uint32_t start = i;
+        while (list[i] && list[i] != ' ') ++i;
+        uint32_t slot =
+            syllable_hash(list + start, i - start) & (kSyllableSlots - 1);
+        while (g_syllable_slots[slot] != kEmptySlot)
+            slot = (slot + 1) & (kSyllableSlots - 1);
+        g_syllable_slots[slot] = start;
+    }
+    g_syllable_index = true;
+}
+
+bool is_syllable_fast(const char* text, uint32_t len) {
+    if (len < 1 || len > kMaxSyllable) return false;
+    if (!g_syllable_index) build_syllable_index();
+    const char* list = syllable_list();
+    uint32_t slot = syllable_hash(text, len) & (kSyllableSlots - 1);
+    for (;;) {
+        const uint32_t offset = g_syllable_slots[slot];
+        if (offset == kEmptySlot) return false;
+        if (syllable_length_at(offset) == len &&
+            Frame::equal(list + offset, len, text, len))
+            return true;
+        slot = (slot + 1) & (kSyllableSlots - 1);
+    }
+}
+
+/* QWERTY neighbours: same row left/right plus the keys above/below and the
+ * diagonals (WeChat's KeyboardNeighbour set). Only consulted for input that
+ * cannot be read as pinyin at all, so a real trailing initial ("shangh" while
+ * typing shanghai) is never reinterpreted as a typo. */
+const char* keyboard_neighbours(char c) {
+    switch (c) {
+        case 'q': return "wa";
+        case 'w': return "qeas";
+        case 'e': return "wrsd";
+        case 'r': return "etdf";
+        case 't': return "ryfg";
+        case 'y': return "tugh";
+        case 'u': return "yihj";
+        case 'i': return "uojk";
+        case 'o': return "ipkl";
+        case 'p': return "ol";
+        case 'a': return "qwsz";
+        case 's': return "awedxz";
+        case 'd': return "serfcx";
+        case 'f': return "drtgvc";
+        case 'g': return "ftyhbv";
+        case 'h': return "gyujnb";
+        case 'j': return "huikmn";
+        case 'k': return "jiolm";
+        case 'l': return "kop";
+        case 'z': return "asx";
+        case 'x': return "zsdc";
+        case 'c': return "xdfv";
+        case 'v': return "cfgb";
+        case 'b': return "vghn";
+        case 'n': return "bhjm";
+        case 'm': return "njk";
+        default: return "";
+    }
+}
+
+bool are_neighbours(char a, char b) {
+    const char* list = keyboard_neighbours(a);
+    for (uint32_t i = 0; list[i]; ++i)
+        if (list[i] == b) return true;
+    return false;
+}
+
+bool is_vowel(char c) {
+    return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v';
+}
 
 struct Segment {
     uint32_t start;
@@ -46,12 +151,20 @@ struct Segment {
     uint8_t type; /* 0 normal, 1 corrected, 2 incomplete/abbreviation */
 };
 
+/* One correction may touch several syllables ("zhnoguo" -> "zhongguo"), so the
+ * marks are a list. `type`: 1 swap, 2 delete (extra key), 3 insert (missing
+ * letter), 4 replace (a neighbouring key was hit). */
+struct EditMark {
+    uint8_t type;
+    uint32_t start;
+    uint32_t end;
+};
+
 struct Correction {
     char text[kMaxBuffer];
     uint32_t len = 0;
-    uint8_t type = 0; /* 1 swap, 2 delete, 3 insert, 4 neighbour */
-    uint32_t start = 0;
-    uint32_t end = 0;
+    uint32_t edits_count = 0;
+    EditMark edits[kMaxMarks];
     bool valid = false;
 };
 
@@ -134,153 +247,351 @@ uint32_t common_prefix(const char* a, const char* b, uint32_t len) {
     return n;
 }
 
-/* Preference among equally long common prefixes: a neighbour correction is
- * the most trustworthy, then a swap, then a missing letter, then an extra
- * one (deleting a letter can too easily "fix" a different valid word). */
+/* Preference among equally long common prefixes and equal edit counts:
+ * a doubled key (deleted, but not here — that uses rank 0) is the strongest
+ * signal, then a swap, a missing letter, an extra letter, and last a key that
+ * is merely a QWERTY neighbour. The neighbour table is a weak prior; the host
+ * supplies physical tap evidence separately. */
 uint8_t rank_of(uint8_t type) {
     switch (type) {
-        case 4: return 0;
-        case 1: return 1;
-        case 3: return 2;
-        case 2: return 3;
+        case 1: return 1; /* swap */
+        case 3: return 2; /* insert */
+        case 2: return 3; /* delete */
+        case 4: return 4; /* built-in neighbour */
         default: return 4;
     }
 }
 
-void consider(const char* buffer, uint32_t len, const Correction& candidate,
-              Correction* best, uint32_t* best_prefix) {
-    const uint32_t prefix = common_prefix(candidate.text, buffer, len);
-    bool take = false;
-    if (!best->valid) {
-        take = true;
-    } else if (prefix > *best_prefix) {
-        take = true;
-    } else if (prefix == *best_prefix &&
-               rank_of(candidate.type) < rank_of(best->type)) {
-        take = true;
+/* Tap-neighbour only: the host says the finger landed on `alt`. Used even
+ * when the plain reading is a valid abbreviation lattice, because there is
+ * physical evidence; the neighbouring keys alone are not enough evidence. */
+bool neighbour_correction(const char* buffer, uint32_t len, char alt,
+                          Correction* out) {
+    if (!ascii_alpha(alt)) return false;
+    bool found = false;
+    uint32_t best_prefix = 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        if (!ascii_alpha(buffer[i]) || buffer[i] == alt) continue;
+        if (i > 0 && buffer[i - 1] == '\'') continue;
+        char candidate[kMaxBuffer];
+        for (uint32_t k = 0; k < len; ++k) candidate[k] = k == i ? alt : buffer[k];
+        if (!fully_segmented(candidate, len)) continue;
+        const uint32_t prefix = common_prefix(candidate, buffer, len);
+        if (found && prefix <= best_prefix) continue;
+        found = true;
+        best_prefix = prefix;
+        out->len = len;
+        for (uint32_t k = 0; k < len; ++k) out->text[k] = candidate[k];
+        out->edits_count = 1;
+        out->edits[0] = EditMark{4, i, i + 1};
+        out->valid = true;
     }
-    if (!take) return;
-    *best = candidate;
-    *best_prefix = prefix;
+    return found;
 }
 
-bool make_edit(const char* buffer, uint32_t len, uint32_t position,
-               uint8_t kind, char insert, Correction* out,
-               bool allow_abbrev = false) {
-    Buffer b(out->text, sizeof(out->text));
-    for (uint32_t i = 0; i < len; ++i) {
-        if (kind == 2 && i == position) continue;
-        if (kind == 1 && i == position) {
-            b.append(buffer[position + 1]);
-            b.append(buffer[position]);
-            ++i;
-            continue;
+/* Bounded search for the best corrected reading.
+ *
+ * The references settle one question differently from the old ad-hoc loops:
+ * a typo budget is spent per syllable, not for the string as a whole
+ * (ifly: one edit per syllable; WeChat: roughly one per three letters, capped
+ * at three). This search walks whole syllables instead of blind edits, so each
+ * step can use at most one edit and the boundary rules come from the syllable
+ * that is being built:
+ *
+ *   - a syllable never starts by deleting or inserting a letter (an unknown
+ *     opening letter is an abbreviation, not a typo); the one exception is the
+ *     duplicated boundary letter described below;
+ *   - a delete/insert needs a correctly typed letter after it, except a
+ *     plausibly-hand-slipped trailing extra key;
+ *   - an extra key must look like a slip: doubled, or a neighbouring key;
+ *   - a missing letter may close a syllable with a vowel ("n"+"hao" -> "ni"),
+ *     but never appends n/g (that would invent an/ang fuzzy readings);
+ *   - two syllables sharing one typed letter across the boundary
+ *     ("zhonguo" -> "zhong"+"guo") may duplicate the previous letter at the
+ *     start of the next syllable.
+ *
+ * Solutions are ranked by edit count, then by how much of the typed prefix
+ * they keep, then by edit type. The node cap keeps a long mistyped buffer from
+ * spending the plugin's whole sync budget.
+ */
+class CorrectionSearch {
+  public:
+    CorrectionSearch(const char* input, uint32_t len, uint32_t budget,
+                     char neighbour, Correction* best)
+        : input_(input), len_(len), budget_(budget), neighbour_(neighbour),
+          best_(best) {}
+
+    void run() { walk(0); }
+
+  private:
+    void walk(uint32_t pos);
+
+    void emit(uint32_t pos, const char* syllable, uint32_t syl_len,
+              uint8_t type, uint32_t mark_start, uint32_t mark_end,
+              uint32_t consumed, uint8_t rank = 255) {
+        if (out_len_ + syl_len > kMaxBuffer) return;
+        if (type != 0 && edit_count_ >= budget_) return;
+        const uint8_t use_rank = rank == 255 ? rank_of(type) : rank;
+        for (uint32_t k = 0; k < syl_len; ++k) out_[out_len_ + k] = syllable[k];
+        out_len_ += syl_len;
+        if (type != 0) {
+            edits_[edit_count_] = EditMark{type, mark_start, mark_end};
+            ++edit_count_;
+            rank_sum_ += use_rank;
         }
-        if (kind == 3 && i == position) b.append(insert);
-        b.append(buffer[i]);
+        walk(pos + consumed);
+        if (type != 0) {
+            --edit_count_;
+            rank_sum_ -= use_rank;
+        }
+        out_len_ -= syl_len;
     }
-    if (kind == 3 && position == len) b.append(insert);
-    if (b.len == 0 || b.len > kMaxBuffer) return false;
-    /* Only a complete reading beats the typed text; a merely "acceptable"
-     * reading (trailing initial) can be produced by almost any swap. */
-    if (!fully_segmented(b.data, b.len) &&
-        !(allow_abbrev && acceptable(b.data, b.len)))
-        return false;
-    out->len = b.len;
-    out->type = kind;
-    out->start = position;
-    out->end = kind == 3 ? position : position + (kind == 2 ? 1 : 2);
-    out->valid = true;
-    return true;
+
+    void record();
+
+    /* An unedited trailing initial may finish the reading ("xxiex" -> "xiex"
+     * = 谢谢). It carries no edit, so it cannot turn a readable abbreviation
+     * into a correction on its own. */
+    bool trailing_initial(uint32_t pos) const {
+        const uint32_t rest = len_ - pos;
+        if (rest == 0 || rest > kMaxSyllable) return false;
+        for (uint32_t k = 0; k < rest; ++k)
+            if (!ascii_alpha(input_[pos + k])) return false;
+        return is_syllable_prefix(input_ + pos, rest) &&
+               !is_syllable_fast(input_ + pos, rest);
+    }
+
+    const char* input_;
+    uint32_t len_;
+    uint32_t budget_;
+    char neighbour_;
+    Correction* best_;
+    char out_[kMaxBuffer];
+    uint32_t out_len_ = 0;
+    EditMark edits_[kMaxMarks];
+    uint32_t edit_count_ = 0;
+    uint32_t rank_sum_ = 0;
+    uint32_t nodes_ = 0;
+    bool found_ = false;
+    uint32_t best_edits_ = 0;
+    uint32_t best_prefix_ = 0;
+    uint32_t best_rank_ = 0;
+};
+
+void CorrectionSearch::record() {
+    if (edit_count_ == 0 || out_len_ == 0) return;
+    const uint32_t span = out_len_ < len_ ? out_len_ : len_;
+    const uint32_t prefix = common_prefix(out_, input_, span);
+    bool take = false;
+    if (!found_) {
+        take = true;
+    } else if (edit_count_ < best_edits_) {
+        take = true;
+    } else if (edit_count_ == best_edits_) {
+        if (prefix > best_prefix_) {
+            take = true;
+        } else if (prefix == best_prefix_ && rank_sum_ < best_rank_) {
+            take = true;
+        } else if (prefix == best_prefix_ && rank_sum_ == best_rank_ &&
+                   out_len_ < best_->len) {
+            take = true;
+        }
+    }
+    if (!take) return;
+    found_ = true;
+    best_edits_ = edit_count_;
+    best_prefix_ = prefix;
+    best_rank_ = rank_sum_;
+    best_->len = out_len_;
+    for (uint32_t k = 0; k < out_len_; ++k) best_->text[k] = out_[k];
+    best_->edits_count = edit_count_;
+    for (uint32_t k = 0; k < edit_count_; ++k) best_->edits[k] = edits_[k];
+    best_->valid = true;
+}
+
+void CorrectionSearch::walk(uint32_t pos) {
+    if (++nodes_ > kMaxSearchNodes) return;
+
+    /* Once a solution is known, a branch that would add another edit can no
+     * longer beat it; exact syllables can still improve the kept prefix. */
+    const uint32_t limit = found_ ? best_edits_ : budget_;
+
+    if (pos < len_ && input_[pos] == '\'') {
+        walk(pos + 1);
+        return;
+    }
+    if (pos >= len_ || !ascii_alpha(input_[pos])) {
+        if (pos >= len_ && edit_count_ > 0 && out_len_ > 0) record();
+        return;
+    }
+
+    if (pos > 0 && out_len_ > 0 && edit_count_ > 0 && trailing_initial(pos)) {
+        const uint32_t rest = len_ - pos;
+        for (uint32_t k = 0; k < rest; ++k)
+            out_[out_len_ + k] = input_[pos + k];
+        out_len_ += rest;
+        record();
+        out_len_ -= rest;
+    }
+
+    uint32_t avail = 1;
+    while (pos + avail < len_ && avail < kMaxSyllable + 1 &&
+           ascii_alpha(input_[pos + avail]))
+        ++avail;
+
+    /* A syllable typed exactly right. */
+    for (uint32_t c = 1; c <= avail && c <= kMaxSyllable; ++c)
+        if (is_syllable_fast(input_ + pos, c))
+            emit(pos, input_ + pos, c, 0, 0, 0, c);
+
+    if (edit_count_ >= limit) return;
+
+    /* Replace one letter with a keyboard neighbour (or the host-supplied
+     * tap neighbour). Only syllables of two letters or more are targets: a
+     * one-letter change is too easy to produce by accident. */
+    for (uint32_t c = 2; c <= avail && c <= kMaxSyllable; ++c) {
+        for (uint32_t p = 0; p < c; ++p) {
+            const char original = input_[pos + p];
+            char candidate[kMaxSyllable];
+            for (uint32_t k = 0; k < c; ++k) candidate[k] = input_[pos + k];
+            const char* list = keyboard_neighbours(original);
+            for (uint32_t k = 0; list[k]; ++k) {
+                if (list[k] == original) continue;
+                candidate[p] = list[k];
+                if (is_syllable_fast(candidate, c))
+                    emit(pos, candidate, c, 4, pos + p, pos + p + 1, c);
+            }
+            if (neighbour_ && neighbour_ != original) {
+                candidate[p] = neighbour_;
+                if (is_syllable_fast(candidate, c))
+                    emit(pos, candidate, c, 4, pos + p, pos + p + 1, c);
+            }
+        }
+    }
+
+    /* Two adjacent letters typed in the wrong order. */
+    for (uint32_t c = 2; c <= avail && c <= kMaxSyllable; ++c) {
+        for (uint32_t p = 0; p + 1 < c; ++p) {
+            if (input_[pos + p] == input_[pos + p + 1]) continue;
+            char candidate[kMaxSyllable];
+            for (uint32_t k = 0; k < c; ++k) candidate[k] = input_[pos + k];
+            const char t = candidate[p];
+            candidate[p] = candidate[p + 1];
+            candidate[p + 1] = t;
+            if (is_syllable_fast(candidate, c))
+                emit(pos, candidate, c, 1, pos + p, pos + p + 2, c);
+        }
+    }
+
+    /* One extra key. It must look like a slip (doubled, or next to a
+     * neighbouring key) and, unless it is the trailing key, the letters after
+     * it must still line up with the corrected syllable. */
+    for (uint32_t c = 3; c <= avail && c <= kMaxSyllable + 1; ++c) {
+        for (uint32_t p = 0; p < c; ++p) {
+            const char extra = input_[pos + p];
+            bool plausible = false;
+            if (p == 0) {
+                plausible = c > 1 && input_[pos + 1] == extra;
+            } else {
+                plausible = input_[pos + p - 1] == extra ||
+                            are_neighbours(input_[pos + p - 1], extra);
+                if (!plausible && p + 1 < c)
+                    plausible = input_[pos + p + 1] == extra ||
+                                are_neighbours(input_[pos + p + 1], extra);
+            }
+            if (!plausible) continue;
+            char candidate[kMaxSyllable];
+            uint32_t n = 0;
+            for (uint32_t k = 0; k < c; ++k) {
+                if (k == p) continue;
+                candidate[n++] = input_[pos + k];
+            }
+            if (!is_syllable_fast(candidate, n)) continue;
+            if (p + 1 < c) {
+                bool matched = false;
+                for (uint32_t k = p + 1; k < c; ++k)
+                    if (input_[pos + k] == candidate[k - 1]) {
+                        matched = true;
+                        break;
+                    }
+                if (!matched) continue;
+            }
+            const bool doubled = (p > 0 && input_[pos + p - 1] == extra) ||
+                                 (p + 1 < c && input_[pos + p + 1] == extra);
+            emit(pos, candidate, n, 2, pos + p, pos + p + 1, c,
+                 doubled ? 0 : 255);
+        }
+    }
+
+    /* One missing letter. Never before the first letter of a syllable, except
+     * the boundary case where the previous letter was typed once for both
+     * syllables ("zhonguo" -> "zhong"+"guo"). A missing vowel may close a
+     * syllable ("nhao" -> "nihao"); a missing n/g at the end would only fake
+     * an/ang fuzzy readings and is not tried. */
+    static const char kInsertable[] = {'a', 'e', 'i', 'o', 'u', 'v', 'n', 'g'};
+    for (uint32_t c = 1; c <= avail && c + 1 <= kMaxSyllable; ++c) {
+        for (uint32_t p = 0; p <= c; ++p) {
+            for (uint32_t k = 0; k < sizeof(kInsertable); ++k) {
+                const char missing = kInsertable[k];
+                if (p == 0) {
+                    if (pos == 0 || !ascii_alpha(input_[pos - 1]) ||
+                        input_[pos - 1] != missing)
+                        continue;
+                }
+                if (p == c && !is_vowel(missing)) continue;
+                char candidate[kMaxSyllable];
+                uint32_t n = 0;
+                for (uint32_t j = 0; j < c; ++j) {
+                    if (j == p) candidate[n++] = missing;
+                    candidate[n++] = input_[pos + j];
+                }
+                if (p == c) candidate[n++] = missing;
+                if (!is_syllable_fast(candidate, n)) continue;
+                /* The boundary duplicate must actually line up: "guo" needs
+                 * "g"+"uo", not an arbitrary insertion. */
+                if (p == 0 && (c == 0 || candidate[1] != input_[pos])) continue;
+                /* The shared-letter boundary case is a strong, specific
+                 * signal ("zhonguo" -> "zhong"+"guo"), so it outranks a
+                 * generic swap that merely happens to produce another
+                 * syllable ("zhongou", 中欧). */
+                emit(pos, candidate, n, 3, pos + p, pos + p, c,
+                     p == 0 ? 0 : 255);
+            }
+        }
+    }
 }
 
 bool correct(const char* buffer, uint32_t len, const char* neighbour,
              uint32_t neighbour_len, Correction* out) {
+    if (!g_auto_correct) return false;
     if (len < 3 || len > kCorrectLimit) return false;
     if (count_letters(buffer, len) < 3) return false;
     if (fully_segmented(buffer, len)) return false;
 
-    Correction best;
-    uint32_t best_prefix = 0;
+    const char alt = (neighbour && neighbour_len == 1)
+                         ? lower_ascii(neighbour[0])
+                         : 0;
 
-    /* Tap-neighbour: the finger landed next to the intended key. Works even
-     * when the plain reading is a valid abbreviation lattice, as long as the
-     * neighbour turns the tail into a complete spelling. */
-    if (g_tap_correct && neighbour && neighbour_len == 1) {
-        const char alt = lower_ascii(neighbour[0]);
-        for (uint32_t i = 0; i < len; ++i) {
-            if (!ascii_alpha(buffer[i]) || buffer[i] == alt) continue;
-            if (i > 0 && buffer[i - 1] == '\'') continue;
-            Correction candidate;
-            Buffer b(candidate.text, sizeof(candidate.text));
-            for (uint32_t k = 0; k < len; ++k)
-                b.append(k == i ? alt : buffer[k]);
-            if (b.len == 0 || !fully_segmented(b.data, b.len)) continue;
-            candidate.len = b.len;
-            candidate.type = 4;
-            candidate.start = i;
-            candidate.end = i + 1;
-            candidate.valid = true;
-            consider(buffer, len, candidate, &best, &best_prefix);
-        }
-    }
+    /* A physical tap next to the intended key is evidence on its own; use it
+     * even when the typed string is a readable abbreviation lattice. */
+    if (g_tap_correct && alt && neighbour_correction(buffer, len, alt, out))
+        return true;
 
     /* Vowel-less strings are pure abbreviations ("zsh", "hbg", "dhrs"), not
      * typos. A trailing initial can also make an already-readable string
      * "acceptable" without being complete; both stay untouched. */
     bool has_vowel = false;
-    for (uint32_t i = 0; i < len; ++i) {
-        const char c = lower_ascii(buffer[i]);
-        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v')
-            has_vowel = true;
-    }
-    if (!has_vowel || acceptable(buffer, len)) {
-        if (!best.valid) return false;
-        *out = best;
-        return true;
-    }
+    for (uint32_t i = 0; i < len; ++i)
+        if (is_vowel(lower_ascii(buffer[i]))) has_vowel = true;
+    if (!has_vowel || acceptable(buffer, len)) return false;
 
-    /* A doubled letter is the most common extra-key typo; delete one copy
-     * before considering an insertion elsewhere. */
-    for (uint32_t i = 0; i + 1 < len; ++i) {
-        if (!ascii_alpha(buffer[i]) || buffer[i] != buffer[i + 1]) continue;
-        Correction candidate;
-        /* Deleting one copy is the strongest typo signal, so an abbreviation
-         * lattice (xxiex -> xiex = 谢谢) is acceptable here as well. */
-        if (make_edit(buffer, len, i, 2, 0, &candidate, true)) {
-            *out = candidate;
-            return true;
-        }
-    }
-
-    /* Adjacent swap. */
-    for (uint32_t i = 0; i + 1 < len; ++i) {
-        if (!ascii_alpha(buffer[i]) || !ascii_alpha(buffer[i + 1])) continue;
-        if (buffer[i] == buffer[i + 1]) continue;
-        Correction candidate;
-        if (make_edit(buffer, len, i, 1, 0, &candidate))
-            consider(buffer, len, candidate, &best, &best_prefix);
-    }
-    /* One extra letter. */
-    for (uint32_t i = 0; i < len; ++i) {
-        if (!ascii_alpha(buffer[i])) continue;
-        Correction candidate;
-        if (make_edit(buffer, len, i, 2, 0, &candidate))
-            consider(buffer, len, candidate, &best, &best_prefix);
-    }
-    /* One missing letter. */
-    const char kVowels[] = {'a', 'e', 'i', 'o', 'u', 'n', 'g'};
-    for (uint32_t i = 0; i <= len; ++i) {
-        for (uint32_t k = 0; k < sizeof(kVowels); ++k) {
-            Correction candidate;
-            if (!make_edit(buffer, len, i, 3, kVowels[k], &candidate)) continue;
-            consider(buffer, len, candidate, &best, &best_prefix);
-        }
-    }
-
-    if (!best.valid) return false;
-    *out = best;
-    return true;
+    uint32_t letters = count_letters(buffer, len);
+    uint32_t budget = letters / 3;
+    if (budget < 1) budget = 1;
+    if (budget > 3) budget = 3;
+    CorrectionSearch search(buffer, len, budget, g_tap_correct ? alt : 0, out);
+    search.run();
+    return out->valid;
 }
 
 uint32_t load_buffer(const Frame& frame, char* buffer) {
@@ -385,16 +696,21 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.text(buffer + segments[i].start, segments[i].end - segments[i].start);
     w.key("marks");
     if (correction && correction->valid) {
-        w.array(1);
-        w.map(3);
-        w.key("type");
-        const char* name = nullptr;
-        mark_type_name(correction->type, &name);
-        w.text(name);
-        w.key("start");
-        w.u64(correction->start);
-        w.key("end");
-        w.u64(correction->end);
+        const uint32_t count = correction->edits_count < kMaxMarks
+                                   ? correction->edits_count
+                                   : kMaxMarks;
+        w.array(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            w.map(3);
+            w.key("type");
+            const char* name = nullptr;
+            mark_type_name(correction->edits[i].type, &name);
+            w.text(name);
+            w.key("start");
+            w.u64(correction->edits[i].start);
+            w.key("end");
+            w.u64(correction->edits[i].end);
+        }
     } else {
         w.array(0);
     }
@@ -458,6 +774,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
 extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
+    build_syllable_index();
     g_auto_correct = true;
     g_tap_correct = true;
     if (!config || !len) return PIME_OK;

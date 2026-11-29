@@ -21,15 +21,34 @@
 
 ## 自动纠错
 
-只有“原串无法完整读成音节”且“纠正后能完整读成音节”时才采用纠正；纯简拼
-（不含元音的串，如 `zsh`、`hbg`、`dhrs`）和已能读的串（如 `xianr`）不纠。
+只有“原串本身读不成拼音”且“纠正后能读成音节（允许末尾半音节）”时才尝试；
+纯简拼（不含元音的串，如 `zsh`、`hbg`、`dhrs`）和已能读的串（如 `xianr`、
+正在打的 `shangh`）不纠。
+
+搜索在音节上做，不是对整串盲改一次：**每个音节最多一处修正**，全串预算按
+长度给（每 3 个字母一处，最多 3 处），所以两处手误可以分别落在两个音节里。
+规则与讯飞、微信的纠错口径一致：
+
+- 删字母、补字母都不动音节首字母；删/补之后还要有打对的字母接着走通，
+  只有末尾多按可以例外。
+- 多按的字母必须像手滑：与前一个相同（连按）或落在键盘邻键上。
+- 漏字母只补 `a e i o u v n g`：补元音可以收尾音节（`nhao`），补 `n`/`g`
+  收尾不做，否则会凭空造出 an/ang 一类的模糊音。
+- 两个音节交界共用一个字母时补齐（`zhonguo` → `zhongguo`），并且这一读法
+  优先于“互换后恰好也成音节”的读法（不会再纠成 `zhongou`）。
+- 宿主传 `event.neighbour` 时按触点证据优先；没传时，只在本来读不成拼音的
+  串上按 QWERTY 邻键纠正（`zhonh` → `zhong`）。
 
 | 类型 | 例子 |
 |---|---|
 | `swap` | `zhogn` → `zhong` |
 | `delete` | `nihhao` → `nihao`（优先删重复字母） |
-| `insert` | `nhao` → `nihao` |
-| `replace` | 触点 `nihap` + neighbour `o` → `nihao` |
+| `insert` | `zhonguo` → `zhongguo`（交界共用字母）、`nhao` → `nihao` |
+| `replace` | 触点 `nihap` + neighbour `o` → `nihao`；`zhonh` → `zhong`（QWERTY 邻键） |
+| 多处 | `dnaewi` → `danwei`、`gogzuuo` → `gongzuo` |
+
+多个候选按“编辑次数 → 保留的输入前缀长度 → 编辑类型”排序；同一条修正拼写
+从多条路径走到时只保留一条。
 
 ## Workspace
 
@@ -41,7 +60,7 @@
 | `plugin/pime-pinyin-parse/input` | text | 同 `raw`（兼容旧消费方） |
 | `plugin/pime-pinyin-parse/corrected` | text | 纠正后的读法（无纠正时为空），translate 拿来比较 |
 | `plugin/pime-pinyin-parse/syllables` | array<text> | 原始输入的最大匹配切分，如 `["ni","hao"]` |
-| `plugin/pime-pinyin-parse/marks` | array<map> | 纠正标记 `{type, start, end}`，偏移相对 `input` |
+| `plugin/pime-pinyin-parse/marks` | array<map> | 纠正标记 `{type, start, end}`（一处一条），偏移相对 `input` |
 | `plugin/pime-pinyin-parse/complete` | bool | 原始字母串能否完整切成音节（`ni`/`nihao` 为 true，`goo`/`hel`/`nh` 为 false；v-mode 恒为 false） |
 | `plugin/pime-pinyin-parse/abbreviation` | bool | 两段式简拼：完整音节 + 下一个声母（`benj`、`key`、`zhongg`）；`linux`（li+nu+x）等多音节输入为 false |
 
@@ -49,7 +68,7 @@
 
 - 预编辑和 `raw` **永远保留用户输入**：`xxie` 就显示 `xxie`，不会变成 `xie`。
 - 纠正结果只写 `corrected` + `marks`；`pime-pinyin-translate` 会同时计算
-  字面读法与纠正读法，只有纠正读法明显更好（分数高 3000 以上）才采用。
+  字面读法与纠正读法，只有纠正读法明显更好（分数高 6000 以上）才采用。
   所以 `xxie` 仍然是「谢谢」（字面缩写），`nihhao` 才纠正成「你好」。
 
 `set_composition.segments[].type`：`0` 正常、`1` 纠正、`2` 半音节/简拼。
@@ -78,7 +97,9 @@
 
 ## 预算
 
-`sync_us: 50`。音节表是只读常量，最大匹配最多 6 字节 × 8 段，无分配。
+`sync_us: 150`。音节表在 `pime_init` 建一次哈希索引，纠错搜索的每次查表
+只做几次探测；搜索节点数有上限（6000），长串乱码不会跑满同步预算。最大匹配
+仍是 6 字节 × 8 段，无堆分配。
 
 ## 用例
 

@@ -1,0 +1,9 @@
+name: trailing-initial-is-not-a-typo
+# shangh 是“上海”打到一半（shang + h），结构上可读，不能猜成 shangu。
+event: { type: text, text: shangh }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: shangh }
+    - { k: corrected, v: "" }
+    - { k: marks, v: [] }

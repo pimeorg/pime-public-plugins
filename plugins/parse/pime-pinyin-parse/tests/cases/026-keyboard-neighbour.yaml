@@ -1,0 +1,9 @@
+name: neighbour-key-without-host-hint
+# 宿主不传 event.neighbour 时，也能按 QWERTY 邻键把 h 纠成 g。
+event: { type: text, text: zhonh }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: zhonh }
+    - { k: corrected, v: zhong }
+    - { k: marks, v: [ { type: replace, start: 4, end: 5 } ] }

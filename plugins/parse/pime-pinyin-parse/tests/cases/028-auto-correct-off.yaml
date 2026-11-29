@@ -1,0 +1,9 @@
+name: auto-correct-disabled
+settings: { auto_correct: false }
+event: { type: text, text: dnaewi }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: dnaewi }
+    - { k: corrected, v: "" }
+    - { k: marks, v: [] }

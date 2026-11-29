@@ -1,0 +1,9 @@
+name: tap-correct-disabled
+settings: { tap_correct: false }
+event: { type: text, text: nihap, neighbour: o }
+expect:
+  handled: true
+  workspace:
+    - { k: raw, v: nihap }
+    - { k: corrected, v: "" }
+    - { k: marks, v: [] }
