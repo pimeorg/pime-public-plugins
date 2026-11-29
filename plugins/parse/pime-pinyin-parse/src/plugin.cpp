@@ -25,6 +25,43 @@
 
 using namespace pimeplug;
 
+/* The wasm toolchain is freestanding, but clang still lowers some aggregate
+ * zero-initialisation to a `memset` libcall. Without a local definition that
+ * becomes an unresolved `env.memset` import, and WAMR links it to a stub that
+ * traps the first time it is called -- which is every three-letter correction
+ * (e.g. typing "nih"). Provide the few libc primitives the compiler may emit
+ * so the calls resolve inside the module. `optnone` keeps the compiler from
+ * turning these loops back into calls to themselves. Native builds link libc,
+ * so this is wasm-only. */
+#ifdef __wasm__
+extern "C" __attribute__((optnone)) void* memset(void* dst, int c,
+                                                  unsigned long n) {
+    unsigned char* p = static_cast<unsigned char*>(dst);
+    for (unsigned long i = 0; i < n; ++i) p[i] = static_cast<unsigned char>(c);
+    return dst;
+}
+
+extern "C" __attribute__((optnone)) void* memcpy(void* dst, const void* src,
+                                                  unsigned long n) {
+    unsigned char* d = static_cast<unsigned char*>(dst);
+    const unsigned char* s = static_cast<const unsigned char*>(src);
+    for (unsigned long i = 0; i < n; ++i) d[i] = s[i];
+    return dst;
+}
+
+extern "C" __attribute__((optnone)) void* memmove(void* dst, const void* src,
+                                                   unsigned long n) {
+    unsigned char* d = static_cast<unsigned char*>(dst);
+    const unsigned char* s = static_cast<const unsigned char*>(src);
+    if (d < s) {
+        for (unsigned long i = 0; i < n; ++i) d[i] = s[i];
+    } else {
+        for (unsigned long i = n; i > 0; --i) d[i - 1] = s[i - 1];
+    }
+    return dst;
+}
+#endif
+
 namespace {
 
 constexpr uint32_t kScratchBytes = 16384;

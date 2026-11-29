@@ -11,7 +11,7 @@ plugins:
   code_hash: sha256:0c68f25eca90e307bc21c113f197e7a155c6f50efb827e1c9749163b7caca73b
 - id: pime-pinyin-parse
   version: 1.3.0
-  code_hash: sha256:fdab3a6e5ea467888aa8eaaaa6ea0387b5e77a5d249075a433eb9e8b96535a0d
+  code_hash: sha256:b9af6f78a6d065e405af9abf7cf116c03c69d1ef48eab715e37217de0f352a65
 - id: pime-shape-parse
   version: 1.0.0
   code_hash: sha256:403435842d5a68cc9a1e0b887f9c10347c20f01798c5c6eaf481f5647330fa48

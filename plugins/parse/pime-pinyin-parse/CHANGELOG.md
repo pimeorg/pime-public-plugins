@@ -9,6 +9,12 @@
   插入没有物理证据、每种漏元音都能造出不同音节（`wi`→`wai`/`wei`），
   不该盖过改成邻键的读法；平票的 `wo`/`wu` 交给词典定（`wishi`→
   `woshi`→ 我是，而非 `waishi`/`wushi`）。
+- **修复 WASM 运行时崩溃**：freestanding 工具链把大块零初始化降级成
+  `memset` 调用，导出了无法解析的 `env.memset` 导入；WAMR 一旦调用就
+  trap，表现为每输入到第 3 个字母起 `pime_core_key: CORRUPT`、无法组字。
+  在插件内自带最小 `memset`/`memcpy`/`memmove`（wasm 专用，`optnone`
+  防止自递归），导入变内部实现，运行时不再崩溃。1.2.0 起的搜索改动同样
+  有此问题，只是当时没在真实输入法里跑过。
 
 ## 1.2.0
 
