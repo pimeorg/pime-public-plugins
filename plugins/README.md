@@ -9,7 +9,7 @@
 | `format` | `pime-clip-code` | `pime-candidates-format` | wasm | 1.5.1 | 候选与组合收尾：展示候选、空格/数字选词、Esc 取消 |
 | `learn` | `pime-predict-context` | `pime-app-mode` | wasm | 1.0.0 | 学习：按应用记忆中/英输入模式 |
 | `learn` | `pime-app-mode` | `pime-learn-frequency` | lua | 1.0.0 | 学习：按提交记录词频，写入插件私有 KV |
-| `learn` | `pime-candidates-format` | `pime-learn-user-dict` | wasm | 1.0.1 | 用户学习：追加日志、衰减、近期选择、退格撤销、连续造词、用户二元组 |
+| `learn` | `pime-candidates-format` | `pime-learn-user-dict` | wasm | 1.1.0 | 用户学习：追加日志、衰减、近期选择、退格撤销、连续造词、上下文二元组 |
 | `parse` | `pime-keymap-default` | `pime-cangjie-parse` | wasm | 1.0.1 | 仓颉：累积字母码并写入 workspace |
 | `parse` | `pime-keymap-default` | `pime-english-parse` | wasm | 1.0.1 | 英文：累积字母与撇号，保留原码大小写 |
 | `parse` | `pime-keymap-default` | `pime-pinyin-parse` | wasm | 1.1.5 | 全拼解析：音节切分、自动纠错、触点邻键纠正与预编辑 |
@@ -18,7 +18,7 @@
 | `parse` | `pime-keymap-default` | `pime-wubi-parse` | wasm | 1.1.1 | 五笔：累积字母码并写入 workspace 供词表翻译 |
 | `predict` | `pime-emoji-suggest` | `pime-clip-code` | wasm | 1.0.0 | 预测：从光标周边/剪贴板提取 4-8 位短信验证码 |
 | `predict` | `pime-shape-translate` | `pime-emoji-suggest` | wasm | 1.0.0 | 预测：按上下文末词联想表情 |
-| `predict` | `pime-learn-user-dict` | `pime-predict-context` | wasm | 1.1.0 | 预测：用户二元组、接续表、字符搭配模型、末字续字四档联想 |
+| `predict` | `pime-learn-user-dict` | `pime-predict-context` | wasm | 1.2.1 | 预测：用户二元组、接续表、三字搭配、字符搭配、末字续字五档联想 |
 | `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.3.0 | 默认键位：把控制键映射为链内动作，文本键放行 |
 | `preprocess` | `pime-keymap-default` | `pime-punctuation-zh` | wasm | 1.2.0 | 中文标点：半角标点转全角，引号样式可配置 |
 | `preprocess` | `pime-keymap-default` | `pime-shuangpin-standard` | wasm | 1.1.1 | 双拼四方案（小鹤/自然码/微软/搜狗）：两键合成音节 |

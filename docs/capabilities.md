@@ -37,7 +37,7 @@ WeaveText 能力对应哪个 pime 插件、落在哪个 role、状态如何。
 | `userdict.rs` | 只追加日志、衰减、近期选择 | `pime-learn-user-dict` | learn | 新增 |
 | `userdict.rs` | 退格撤销、连续造词、用户二元组 | `pime-learn-user-dict` + `pime-pinyin-rank` | learn/rank | 新增 |
 | `session.rs` | 按应用记住中/英 | `pime-app-mode` | learn | 新增 |
-| `predict.rs` | 联想四档：用户对/接续表/搭配续字/末字 | `pime-predict-context` | predict | 增强 |
+| `predict.rs` | 联想五档：用户对/接续表/三字搭配/搭配续字/末字 | `pime-predict-context` | predict | 增强 |
 | `convert.rs` | 表情联想、颜文字 | `pime-emoji-suggest` | predict | 新增 |
 | `personal.rs` | 已选/降权、Lamport 合并 | `pime-personal-merge` | service | 新增 |
 | — | 快捷短语与日期模板 | `pime-shortcuts` | translate | 新增 |

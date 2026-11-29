@@ -222,6 +222,8 @@ pime_add_plugin(pime_pinyin_parse
 - [ ] 至少一个测试用例；所属链端到端通过。
 - [ ] README 写明事件、workspace 键、settings、预算。
 - [ ] 版本、`state_schema` / `store_schema` 变更符合 SemVer。
+- [ ] 改了包内任何文件（manifest 也算）就升版本：core 对同 `id+version`
+      要求同 `code_hash`，否则拒绝安装已装的旧副本（`CORRUPT`），本机不会更新。
 
 ## 10 反模式
 

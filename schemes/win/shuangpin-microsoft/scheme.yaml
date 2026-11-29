@@ -20,8 +20,8 @@ plugins:
   - { id: pime-emoji-suggest, version: 1.0.0 }
   - { id: pime-clip-code, version: 1.0.0 }
   - { id: pime-candidates-format, version: 1.5.1 }
-  - { id: pime-learn-user-dict, version: 1.0.1 }
-  - { id: pime-predict-context, version: 1.1.0 }
+  - { id: pime-learn-user-dict, version: 1.1.0 }
+  - { id: pime-predict-context, version: 1.2.1 }
   - { id: pime-app-mode, version: 1.0.0 }
   - { id: pime-dict-packs, version: 1.0.0 }
   - { id: pime-personal-merge, version: 1.0.0 }

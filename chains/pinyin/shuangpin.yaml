@@ -69,3 +69,5 @@ workspace:
       from: pime-learn-user-dict, to: [pime-predict-context] }
   - { key: plugin/pime-learn-user-dict/last,
       from: pime-learn-user-dict, to: [pime-predict-context] }
+  - { key: plugin/pime-learn-user-dict/next_key,
+      from: pime-learn-user-dict, to: [pime-predict-context] }
