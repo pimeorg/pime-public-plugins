@@ -1,0 +1,14 @@
+name: empty-host-report-is-authoritative
+settings: { continuation: false, trigram: false, collocation: false, fallback: false }
+event: { type: surrounding, before: "", after: "" }
+workspace:
+  plugin/pime-learn-user-dict/last: 好
+  plugin/pime-learn-user-dict/next:
+    - { text: 吗, score: 3, source: user-bigram }
+  plugin/pime-learn-user-dict/next_key: 好
+expect:
+  handled: false
+  workspace:
+    - k: candidates
+      v: []
+  commands: []

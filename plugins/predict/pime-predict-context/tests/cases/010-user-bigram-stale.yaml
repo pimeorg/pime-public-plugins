@@ -1,0 +1,14 @@
+name: user-bigram-stale-context
+settings: { continuation: false, trigram: false, collocation: false, fallback: false }
+event: { type: text, text: n }
+context: { surrounding_before: 你好 }
+workspace:
+  plugin/pime-learn-user-dict/next:
+    - { text: 吗, score: 3, source: user-bigram }
+  plugin/pime-learn-user-dict/next_key: 我们
+expect:
+  handled: false
+  workspace:
+    - k: candidates
+      v: []
+  commands: []

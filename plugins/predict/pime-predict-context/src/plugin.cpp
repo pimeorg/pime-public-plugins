@@ -1,14 +1,19 @@
 /*
- * pime-predict-context: next-word suggestions from four sources.
+ * pime-predict-context: next-word suggestions from five sources.
  *
- * WeaveText parity (core/weave-engine/src/predict.rs), four tiers:
+ * WeaveText parity (core/weave-engine/src/predict.rs), five tiers:
  *   1. user bigrams: `plugin/pime-learn-user-dict/next` written earlier in the
- *      same chain call (the committed word's learned successors).
+ *      same chain call (the committed word's learned successors). They are
+ *      dropped unless the text before the caret still ends with
+ *      `learn/next_key`: a caret moved elsewhere must not get predictions
+ *      learned for the word it used to follow.
  *   2. continuation table (`assets/continuation.tsv`): longest matching suffix
  *      of the text before the cursor (3/2/1 characters, longest first).
- *   3. character collocation model (`assets/collocations.tsv`): the last
+ *   3. character trigrams (`assets/trigrams.tsv`): the last two characters of
+ *      the context followed by their most frequent successor.
+ *   4. character collocation model (`assets/collocations.tsv`): the last
  *      character of the context followed by its most frequent successor.
- *   4. built-in last-character fallback for common function words.
+ *   5. built-in last-character fallback for common function words.
  *
  * Predictions are emitted as `show_candidates` commands by this plugin: it
  * runs after pime-candidates-format, which owns commit/display for the
@@ -16,7 +21,8 @@
  * has a non-empty raw code) predictions stay silent so they never replace the
  * real candidate list.
  *
- * Workspace in: learn/next, learn/last, parse raw keys, context.surrounding_before.
+ * Workspace in: learn/next, learn/next_key, learn/last, parse raw keys,
+ * context.surrounding_before.
  * Workspace out: candidates.
  */
 #include <pime/plugin_api.h>
@@ -37,20 +43,25 @@ namespace {
 constexpr uint32_t kScratchBytes = 16384;
 constexpr uint32_t kMaxItems = 12;
 constexpr uint32_t kMaxText = 96;
-constexpr uint32_t kMaxContinuation = 8192;
-constexpr uint32_t kMaxCollocation = 16384;
+/* Buffers hold the whole generated table (tools/predict_assets/build.py sizes
+ * them; the manifest asset budget is the real cap). */
+constexpr uint32_t kMaxContinuation = 131072;
+constexpr uint32_t kMaxTrigram = 131072;
+constexpr uint32_t kMaxCollocation = 262144;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_continuation[kMaxContinuation];
+alignas(8) uint8_t g_trigram[kMaxTrigram];
 alignas(8) uint8_t g_collocation[kMaxCollocation];
 
 uint32_t g_continuation_len = 0;
+uint32_t g_trigram_len = 0;
 uint32_t g_collocation_len = 0;
 bool g_assets_loaded = false;
-bool g_assets_ok = false;
 
 bool g_use_user_bigram = true;
 bool g_use_continuation = true;
+bool g_use_trigram = true;
 bool g_use_collocation = true;
 bool g_use_fallback = true;
 bool g_show_command = true;
@@ -135,28 +146,29 @@ bool load_asset(const char* path, uint8_t* buffer, uint32_t cap,
     return ok;
 }
 
-/* Both tables are optional in a partial test package: a missing asset only
+/* Every table is optional in a partial test package: a missing asset only
  * disables that tier, it never breaks the chain (the manifest still lists
  * them, so a production package always carries them). */
 void load_assets() {
     if (g_assets_loaded) return;
     g_assets_loaded = true;
-    const bool continuation =
-        load_asset("continuation.tsv", g_continuation, sizeof(g_continuation),
-                   &g_continuation_len);
-    const bool collocation =
-        load_asset("collocations.tsv", g_collocation, sizeof(g_collocation),
-                   &g_collocation_len);
-    g_assets_ok = continuation || collocation;
+    load_asset("continuation.tsv", g_continuation, sizeof(g_continuation),
+               &g_continuation_len);
+    load_asset("trigrams.tsv", g_trigram, sizeof(g_trigram), &g_trigram_len);
+    load_asset("collocations.tsv", g_collocation, sizeof(g_collocation),
+               &g_collocation_len);
 }
 
 /* --------------------------------------------------------------- context */
 
+/* A host report is authoritative even when it is empty: the caret at the
+ * start of the field means there is nothing to predict from, which is not the
+ * same as the host not knowing where the caret is. Only a frame with no
+ * report at all falls back to the last committed word. */
 uint32_t read_context(const Frame& frame, const char** out) {
     uint32_t len = 0;
-    if (frame.context.text("surrounding_before", out, &len) && len > 0)
-        return len;
-    if (frame.event.text("before", out, &len) && len > 0) return len;
+    if (frame.event.text("before", out, &len)) return len;
+    if (frame.context.text("surrounding_before", out, &len)) return len;
     WorkspaceKey key = full_key("pime-learn-user-dict", "last");
     if (span_text(frame.workspace_value(key.text), out, &len) && len > 0)
         return len;
@@ -182,10 +194,23 @@ bool composition_active(const Frame& frame) {
 
 /* --------------------------------------------------------------- tier 1 */
 
-void user_bigrams(const Frame& frame, Item* items, uint32_t* count) {
-    WorkspaceKey key = full_key("pime-learn-user-dict", "next");
-    ArrayView array = ArrayView::of(frame.workspace_value(key.text));
+/* Learned successors are only valid for the text the learn plugin keyed them
+ * on. That key is published as `next_key`; when the caret now follows
+ * different text (the user clicked elsewhere between the commit and this
+ * call), the bigrams describe a word that is no longer there. */
+void user_bigrams(const Frame& frame, const char* context,
+                  uint32_t context_len, Item* items, uint32_t* count) {
+    WorkspaceKey array_key = full_key("pime-learn-user-dict", "next");
+    ArrayView array = ArrayView::of(frame.workspace_value(array_key.text));
     if (!array.valid) return;
+    WorkspaceKey key_key = full_key("pime-learn-user-dict", "next_key");
+    const char* next_key = nullptr;
+    uint32_t next_key_len = 0;
+    if (span_text(frame.workspace_value(key_key.text), &next_key, &next_key_len) &&
+        (context_len < next_key_len ||
+         !Frame::equal(context + context_len - next_key_len, next_key_len,
+                       next_key, next_key_len)))
+        return;
     for (uint64_t i = 0; i < array.count && *count < kMaxItems; ++i) {
         MapView item = MapView::of(array.at(i));
         const char* text = nullptr;
@@ -239,6 +264,50 @@ void continuation(const char* text, uint32_t len, Item* items, uint32_t* count) 
 
 /* --------------------------------------------------------------- tier 3 */
 
+/* The last two characters of the context pick the row; the third character is
+ * the suggestion. Rows are stored as `<c1><c2><c3>\t<weight>`. */
+void trigram(const char* text, uint32_t len, Item* items, uint32_t* count) {
+    if (!g_trigram_len || len == 0) return;
+    const uint32_t offset = utf8_suffix_offset(text, len, 2);
+    if (offset >= len) return;
+    const char* prefix = text + offset;
+    const uint32_t prefix_len = len - offset;
+
+    const char* data = reinterpret_cast<const char*>(g_trigram);
+    uint32_t i = 0;
+    while (i < g_trigram_len) {
+        const char* line = data + i;
+        uint32_t n = 0;
+        while (i + n < g_trigram_len && data[i + n] != '\n' && data[i + n] != '\r')
+            ++n;
+        i += n;
+        while (i < g_trigram_len && (data[i] == '\n' || data[i] == '\r')) ++i;
+        if (n == 0 || line[0] == '#') continue;
+        uint32_t used = 0;
+        utf8_decode(line, n, &used);
+        if (used == 0) continue;
+        uint32_t second = 0;
+        utf8_decode(line + used, n - used, &second);
+        if (second == 0) continue;
+        const uint32_t key_len = used + second;
+        if (key_len != prefix_len) continue;
+        if (!Frame::equal(line, key_len, prefix, prefix_len)) continue;
+        uint32_t third = 0;
+        utf8_decode(line + key_len, n - key_len, &third);
+        if (third == 0 || key_len + third >= n ||
+            line[key_len + third] != '\t')
+            continue;
+        uint32_t weight = 0;
+        if (!dict_parse_freq(line + key_len + third + 1,
+                             n - key_len - third - 1, &weight))
+            continue;
+        push(items, count, line + key_len, third, "trigram", "三字",
+             2000 + weight / 100000);
+    }
+}
+
+/* --------------------------------------------------------------- tier 4 */
+
 void collocation(const char* text, uint32_t len, Item* items, uint32_t* count) {
     if (!g_collocation_len || len == 0) return;
     const uint32_t offset = utf8_suffix_offset(text, len, 1);
@@ -274,7 +343,7 @@ void collocation(const char* text, uint32_t len, Item* items, uint32_t* count) {
     }
 }
 
-/* --------------------------------------------------------------- tier 4 */
+/* --------------------------------------------------------------- tier 5 */
 
 struct Fallback {
     const char* previous;
@@ -351,6 +420,7 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_use_user_bigram = true;
     g_use_continuation = true;
+    g_use_trigram = true;
     g_use_collocation = true;
     g_use_fallback = true;
     g_show_command = true;
@@ -362,6 +432,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     bool value = true;
     if (settings.boolean("user_bigram", &value)) g_use_user_bigram = value;
     if (settings.boolean("continuation", &value)) g_use_continuation = value;
+    if (settings.boolean("trigram", &value)) g_use_trigram = value;
     if (settings.boolean("collocation", &value)) g_use_collocation = value;
     if (settings.boolean("fallback", &value)) g_use_fallback = value;
     if (settings.boolean("show_command", &value)) g_show_command = value;
@@ -387,10 +458,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Item items[kMaxItems];
     uint32_t count = 0;
     if (!active) {
-        if (g_use_user_bigram) user_bigrams(frame, items, &count);
+        if (g_use_user_bigram)
+            user_bigrams(frame, context, context_len, items, &count);
         if (context_len > 0) {
             if (g_use_continuation)
                 continuation(context, context_len, items, &count);
+            if (g_use_trigram) trigram(context, context_len, items, &count);
             if (g_use_collocation)
                 collocation(context, context_len, items, &count);
             if (g_use_fallback) fallback(context, context_len, items, &count);
@@ -411,11 +484,12 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 
 PIME_EXPORT void pime_shutdown(void) {
     g_assets_loaded = false;
-    g_assets_ok = false;
     g_continuation_len = 0;
+    g_trigram_len = 0;
     g_collocation_len = 0;
     g_use_user_bigram = true;
     g_use_continuation = true;
+    g_use_trigram = true;
     g_use_collocation = true;
     g_use_fallback = true;
     g_show_command = true;
