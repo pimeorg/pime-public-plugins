@@ -1,6 +1,6 @@
 description: 全拼词典翻译：音节串查词典，产出候选与分数
 id: pime-pinyin-translate
-version: 1.4.0
+version: 1.5.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -14,9 +14,9 @@ platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
 entry: pime_process
 capabilities: [workspace, asset.read, output.emit]
 requires: [pime-pinyin-parse@^1.0]
-assets: [pinyin.dict, pinyin.collocations]
+assets: [pinyin.dict, pinyin.full.dict, pinyin.collocations]
 limits:
-  memory_mb: 32
+  memory_mb: 96
   instructions: 20000000
   time_ms: 10
   state_kb: 32

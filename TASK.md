@@ -3,7 +3,32 @@
 > 开工前检查：上一轮 6 项全部勾选。遗留 2 项未完成（CI 接入、模型权重未入库），
 > 其中 CI 一项按用户要求撤回，仍在待办；本轮不处理。
 
-## 本轮：基于上下文的后续词联想
+## 本轮：全量拼音词表（完整版）
+
+环境：Windows 11；Python 3.13 + PyYAML；NDK clang/wasm-ld；MSVC + Ninja。
+
+需求：用户反映有词「别的输入法能打、本输入法打不出来」，明确要求「不要裁剪，
+要完整版」。全量词表 161 万条 / 47 MB，不可能逐条进 `Entry` 表做每键扫描，
+因此保留精简词表做简拼/束搜索，另加全量词表做完整音节的二分精确查找。
+
+- [x] `tools/pinyin_dictgen` 不限条数生成全量词表，`pinyin_merge` 并入
+      `extra.txt`，落盘 `data/pinyin/pinyin.full.dict`
+- [x] `pime-pinyin-translate` 1.5.0：`pinyin.full.dict` 资产按 4 MB 分块
+      读入 48 MB 只读缓冲；完整音节切分枚举 + 有序词表二分查找 + 前缀剪枝
+- [x] manifest：资产清单加 `pinyin.full.dict`，`memory_mb` 32 → 96
+- [x] 5 个 Windows 方案包版本钉、`dist/schemes` 重新生成、拼音/双拼链锁重新生成
+- [x] 宿主 pime-win 重新 stage，`--keys` 复核仅全量词表存在的词（僭越/氤氲/
+      缱绻/魑魅/忸怩/茕茕孑立/魑魅魍魉）可出，按键耗时与 1.4.0 持平
+- [x] 用例：新增 `032-full-dict-rare-word`；调整 `nihaoma` 两条整词排序用例
+- [x] native 用例 306/306；`check_plugins` 0 error；拼音两条链 `--check` 通过
+- [x] README / CHANGELOG / SOURCES / data / tools 文档同步
+
+结果：全量词表 1,612,327 条 / 47,208,214 字节，生成 13 s；插件只读入不建表。
+`jianyue` → 僭越（第 4）、`chimeiwangliang` → 魑魅魍魉（第 1）等仅全量词表
+存在的词可出。启动时多读约 45 MB（一次性，`--keys` 每次新起引擎可见约 +1.2 s），
+按键斜率与 1.4.0 相同（长输入约 0.2 s/键，来自既有束搜索，不是全量词表）。
+
+## 上一轮：基于上下文的后续词联想
 
 环境：Windows 11；Python 3.13 + PyYAML；MinGW-w64（native 用例）。
 需求：用户提出「优化插件的后续词学习能力，最好能够基于上下文进行联想」，并选择

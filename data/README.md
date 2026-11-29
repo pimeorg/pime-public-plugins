@@ -7,7 +7,8 @@
 
 | 路径 | 内容 |
 |---|---|
-| `pinyin/pinyin.dict` | 全拼紧凑词表（`<音节 空格 音节>\t<word>\t<freq>`，20k 行） |
+| `pinyin/pinyin.dict` | 全拼精简词表（`<音节 空格 音节>\t<word>\t<freq>`，18 万条；简拼/整句束搜索用） |
+| `pinyin/pinyin.full.dict` | 全拼全量词表（同上格式，161 万条 / 约 45 MB；完整音节精确查找用） |
 | `pinyin/SOURCES.md` | 词表来源（rime-wanxiang，CC BY 4.0）、生成器与裁剪规则 |
 | `wubi/wubi.dict` | 五笔 86 starter 词表（`<code>\t<word>\t<freq>`） |
 | `cangjie/cangjie.dict` | 仓颉 starter 码表（`<code>	<word>	<freq>`） |
@@ -15,9 +16,9 @@
 | `locks/` | 大文件来源与 sha256 的说明 |
 | `models/` | 模型分发说明（权重不入库） |
 
-拼音词表已是可用于实际输入的紧凑词表（常用单字 + 词语），不是几十行的占位
-数据；再大的词表仍通过 `assets.lock` / `models.lock` 分发，见
-`locks/README.md`。五笔/仓颉仍保持 starter 规模。
+拼音有两份词表：精简词表驱动简拼与整句束搜索，全量词表负责完整拼音的精确
+查找，两者都随插件包分发、都在本目录入库（全量词表能按文本 diff，不属于
+`assets.lock` 的二进制资产）。五笔/仓颉仍保持 starter 规模。
 
 ## 规则
 

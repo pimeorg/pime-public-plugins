@@ -9,7 +9,7 @@
 | `chainc` | chain YAML → core CBOR；`--lock` 写 `<chain>.lock.yaml`，`--check` 校验 |
 | `luabundle` | 多 Lua 源合并为单 `plugin.lua` |
 | `fetch_data` | 按 `assets.lock` / `models.lock` 下载并校验 sha256 |
-| `pinyin_dictgen` | rime-wanxiang → `data/pinyin/pinyin.dict`（音节分隔、去声调、按词频裁剪） |
+| `pinyin_dictgen` | rime-wanxiang → `data/pinyin/pinyin.dict`（音节分隔、去声调、按词频裁剪；`--singles/--words` 放大即得 `pinyin.full.dict` 全量词表） |
 | `pinyin_merge` | 把 `data/pinyin/extra.txt` 的常用短语并入 `pinyin.dict`（校验音节表与汉字数，补充表权威） |
 
 示例：

@@ -41,6 +41,10 @@ constexpr uint32_t kMaxInputBytes = 64;
 constexpr uint32_t kMaxSyllables = 8;
 constexpr uint32_t kMaxEntries = 196608;
 constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
+/* Complete rime-wanxiang word list (1.6M entries). It is not walked entry by
+ * entry: only exact, complete-syllable readings are looked up in it, so the
+ * rare words the compact lattice skips are still reachable at full pinyin. */
+constexpr uint32_t kFullDictBytes = 48 * 1024 * 1024;
 /* "全部" asks for every candidate the dictionary can offer. The beam below
  * only keeps its best kBeam paths, so full-input dictionary matches are also
  * recorded separately; this is the ceiling for that list (and for the
@@ -73,6 +77,10 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_dict[kDictBytes];
 uint32_t g_dict_len = 0;
 bool g_dict_loaded = false;
+alignas(8) uint8_t g_full[kFullDictBytes];
+uint32_t g_full_len = 0;
+uint32_t g_full_body = 0;
+bool g_full_loaded = false;
 bool g_fuzzy = true;
 bool g_english_passthrough = true;
 uint32_t g_max_candidates = 640;
@@ -146,6 +154,10 @@ DirectMatch g_direct_merge[kDirectPool]; /* merge-sort scratch */
 uint32_t g_direct_count = 0;      /* usable prefix once compose finishes */
 uint32_t g_direct_pool = 0;
 uint32_t g_direct_seq = 0;
+/* g_direct keeps pointers into Entry storage, so whole-input matches from the
+ * full list get their own stable slots here for the rest of the call. */
+Entry g_exact_direct[kDirectPool];
+uint32_t g_exact_direct_count = 0;
 
 char g_input[kMaxInputBytes];
 uint32_t g_input_len = 0;
@@ -327,9 +339,240 @@ bool load_collocations() {
     return g_collocation_count > 0;
 }
 
+/* ------------------------------------------------------- full word list */
+
+/* The full list is line-oriented and sorted by key, so an exact reading is a
+ * contiguous line range found by binary search. Only complete syllables are
+ * looked up here; the compact lattice keeps handling initials, partial
+ * syllables and fuzzy spellings, where its smaller index is what makes the
+ * per-keystroke scan affordable. */
+
+bool full_line(uint32_t pos, const char** key, uint32_t* key_len,
+               const char** text, uint32_t* text_len, uint32_t* freq,
+               uint32_t* next) {
+    const char* data = reinterpret_cast<const char*>(g_full);
+    if (pos < g_full_body || pos >= g_full_len) return false;
+    uint32_t start = pos;
+    while (start > g_full_body && data[start - 1] != '\n') --start;
+    uint32_t end = start;
+    while (end < g_full_len && data[end] != '\n' && data[end] != '\r') ++end;
+    if (start == end || data[start] == '#') return false;
+
+    uint32_t field = 0;
+    uint32_t field_start = start;
+    const char* k = nullptr;
+    uint32_t kl = 0;
+    const char* t = nullptr;
+    uint32_t tl = 0;
+    uint32_t f = 0;
+    for (uint32_t i = start; i <= end; ++i) {
+        if (i != end && data[i] != '\t') continue;
+        const uint32_t len = i - field_start;
+        if (field == 0) {
+            k = data + field_start;
+            kl = len;
+        } else if (field == 1) {
+            t = data + field_start;
+            tl = len;
+        } else {
+            dict_parse_freq(data + field_start, len, &f);
+            break;
+        }
+        ++field;
+        field_start = i + 1;
+    }
+    if (!k || !t || kl == 0 || tl == 0 || f == 0) return false;
+
+    *key = k;
+    *key_len = kl;
+    *text = t;
+    *text_len = tl;
+    *freq = f;
+    *next = end;
+    while (*next < g_full_len &&
+           (data[*next] == '\n' || data[*next] == '\r'))
+        ++*next;
+    return true;
+}
+
+int32_t bytes_compare(const char* a, uint32_t alen, const char* b,
+                      uint32_t blen) {
+    const uint32_t n = alen < blen ? alen : blen;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return alen < blen ? -1 : (alen > blen ? 1 : 0);
+}
+
+/* First line whose key is >= `key`. */
+uint32_t full_lower_bound(const char* key, uint32_t key_len) {
+    const char* data = reinterpret_cast<const char*>(g_full);
+    uint32_t lo = g_full_body;
+    uint32_t hi = g_full_len;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        uint32_t start = mid;
+        while (start > g_full_body && data[start - 1] != '\n') --start;
+        uint32_t end = start;
+        while (end < g_full_len && data[end] != '\n' && data[end] != '\r')
+            ++end;
+        uint32_t line_key_len = 0;
+        while (start + line_key_len < end && data[start + line_key_len] != '\t')
+            ++line_key_len;
+        const int32_t cmp = bytes_compare(data + start, line_key_len, key,
+                                          key_len);
+        if (cmp < 0) {
+            uint32_t next = end;
+            while (next < g_full_len &&
+                   (data[next] == '\n' || data[next] == '\r'))
+                ++next;
+            lo = next;
+        } else {
+            hi = start;
+        }
+    }
+    return lo;
+}
+
+void record_direct(const Entry& entry, int32_t score);
+void insert_edge(uint32_t position, uint32_t syllables, const Entry& entry,
+                 uint32_t next, int32_t score, uint32_t first_cp,
+                 uint32_t last_cp);
+
+void add_exact_edge(const char* key, uint32_t key_len, const char* text,
+                    uint32_t text_len, uint32_t freq, uint32_t syllables,
+                    uint32_t start, uint32_t next) {
+    if (text_len == 0 || text_len + 1 > kPathBytes || syllables == 0 ||
+        syllables > kMaxSyllables)
+        return;
+    Entry entry;
+    entry.key = key;
+    entry.key_len = key_len;
+    entry.text = text;
+    entry.text_len = text_len;
+    entry.score = log2_score(freq);
+    entry.first_cp = first_codepoint(text, text_len);
+    entry.last_cp = last_codepoint(text, text_len);
+    entry.syllables = static_cast<uint8_t>(syllables);
+    entry.bucket = bucket_of(key[0]);
+
+    int32_t score = static_cast<int32_t>(entry.score) - kContextLog;
+    score += kWordBonus * static_cast<int32_t>(next - start - 1);
+    const bool whole = start == 0 && next == g_input_len;
+    if (whole && g_exact_direct_count < kDirectPool) {
+        g_exact_direct[g_exact_direct_count] = entry;
+        record_direct(g_exact_direct[g_exact_direct_count], score);
+        ++g_exact_direct_count;
+    }
+    insert_edge(start, entry.syllables, entry, next, score, entry.first_cp,
+                entry.last_cp);
+}
+
+/* Walks the complete-syllable readings of g_input from `start`, pruning any
+ * branch the full list has no key prefix for. `key` already holds the
+ * syllables consumed so far, space separated. */
+void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
+                uint32_t key_len) {
+    if (syllables > 0) {
+        const uint32_t at = full_lower_bound(key, key_len);
+        bool has_prefix = false;
+        const char* line_key = nullptr;
+        uint32_t line_key_len = 0;
+        const char* text = nullptr;
+        uint32_t text_len = 0;
+        uint32_t freq = 0;
+        uint32_t next = 0;
+        if (full_line(at, &line_key, &line_key_len, &text, &text_len, &freq,
+                      &next)) {
+            has_prefix =
+                line_key_len >= key_len &&
+                Frame::equal(line_key, key_len, key, key_len);
+        }
+        if (syllables >= 2) {
+            uint32_t line = at;
+            while (full_line(line, &line_key, &line_key_len, &text, &text_len,
+                             &freq, &next)) {
+                if (line_key_len != key_len ||
+                    !Frame::equal(line_key, key_len, key, key_len))
+                    break;
+                add_exact_edge(line_key, line_key_len, text, text_len, freq,
+                               syllables, start, pos);
+                line = next;
+            }
+        }
+        if (!has_prefix || syllables == kMaxSyllables) return;
+    }
+
+    const uint32_t remaining = g_input_len - pos;
+    const char* list = syllable_list();
+    const uint32_t base_len = key_len;
+    uint32_t i = 0;
+    while (list[i]) {
+        const uint32_t s = i;
+        while (list[i] && list[i] != ' ') ++i;
+        const uint32_t len = i - s;
+        while (list[i] == ' ') ++i;
+        if (len > remaining || list[s] != g_input[pos]) continue;
+        if (!Frame::equal(list + s, len, g_input + pos, len)) continue;
+        if (base_len + 1 + len >= 64) continue;
+        if (syllables > 0) key[base_len] = ' ';
+        const uint32_t at = base_len + (syllables > 0 ? 1 : 0);
+        for (uint32_t k = 0; k < len; ++k) key[at + k] = list[s + k];
+        exact_walk(start, pos + len, syllables + 1, key, at + len);
+    }
+}
+
+/* Exact full-list edges for every complete-syllable span starting here. */
+void exact_edges(uint32_t position) {
+    char key[64];
+    exact_walk(position, position, 0, key, 0);
+}
+
+bool load_full() {
+    if (g_full_loaded) return g_full_len > 0;
+    g_full_loaded = true;
+    AssetHandle handle;
+    if (!asset_open("pinyin.full.dict", &handle)) return false;
+    uint32_t size = 0;
+    bool ok = asset_size(handle, &size) && size > 0 &&
+              size + 64 <= sizeof(g_full);
+    /* The core caps one asset.read at 4 MB; the full list is ~47 MB. */
+    constexpr uint32_t kAssetChunk = 4 * 1024 * 1024;
+    uint32_t offset = 0;
+    while (ok && offset < size) {
+        uint32_t chunk = size - offset;
+        if (chunk > kAssetChunk) chunk = kAssetChunk;
+        uint32_t got = 0;
+        ok = asset_read(handle, offset, chunk, g_full + offset,
+                        sizeof(g_full) - offset, &got) &&
+             got == chunk;
+        if (ok) offset += got;
+    }
+    asset_close(handle);
+    if (!ok) return false;
+    g_full_len = size;
+
+    /* Skip the comment header so the search range holds data lines only. */
+    const char* data = reinterpret_cast<const char*>(g_full);
+    uint32_t body = 0;
+    while (body < g_full_len) {
+        uint32_t end = body;
+        while (end < g_full_len && data[end] != '\n' && data[end] != '\r')
+            ++end;
+        if (end > body && data[body] != '#') break;
+        body = end;
+        while (body < g_full_len &&
+               (data[body] == '\n' || data[body] == '\r'))
+            ++body;
+    }
+    g_full_body = body;
+    return g_full_body < g_full_len;
+}
+
 bool load_dict() {
     if (g_dict_loaded) return g_dict_len > 0;
     g_dict_loaded = true;
+    if (!load_full()) return false;
     AssetHandle handle;
     if (!asset_open("pinyin.dict", &handle)) return false;
     uint32_t size = 0;
@@ -823,6 +1066,7 @@ void build_edges(uint32_t position) {
         if (entry.syllables > remaining) continue;
         align(entry, position, 0, 0, position, 0);
     }
+    exact_edges(position);
 }
 
 void insert_path(uint32_t position, const Path& path, int32_t score) {
@@ -862,6 +1106,7 @@ void compose() {
     g_direct_count = 0;
     g_direct_pool = 0;
     g_direct_seq = 0;
+    g_exact_direct_count = 0;
     reset_direct_hash();
     for (uint32_t i = 0; i <= kMaxInputBytes; ++i) g_beam_count[i] = 0;
     g_beam[0][0].len = 0;
@@ -1121,6 +1366,10 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    g_full_loaded = false;
+    g_full_len = 0;
+    g_full_body = 0;
+    g_exact_direct_count = 0;
     g_entry_count = 0;
     g_input_len = 0;
     g_tail_len = 0;
@@ -1287,6 +1536,10 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 PIME_EXPORT void pime_shutdown(void) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    g_full_loaded = false;
+    g_full_len = 0;
+    g_full_body = 0;
+    g_exact_direct_count = 0;
     g_entry_count = 0;
     g_input_len = 0;
     g_collocation_count = 0;

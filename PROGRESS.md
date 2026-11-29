@@ -18,6 +18,23 @@
 
 ## 已完成
 
+### 全量拼音词表（2026-11-29）
+
+用户要求不再裁剪词表。全量 rime-wanxiang 有 161 万条 / 47 MB，逐条建
+`Entry` 表会多占约 65 MB 且每键扫描慢约一个数量级，所以做成两级：
+
+| 内容 | 位置 |
+|---|---|
+| 全量词表（161 万条 / 45 MB，含 extra.txt 合并） | `data/pinyin/pinyin.full.dict`、插件 `assets/` |
+| 完整音节切分枚举 + 有序词表二分查找 + 词表前缀剪枝 | `plugins/translate/pime-pinyin-translate/src/plugin.cpp` |
+| 精确查找结果与精简词表共用边池/候选池，整词去重 | 同上 |
+| 资产清单、内存 96 MB、4 MB 分块读取 | `plugins/translate/pime-pinyin-translate/manifest.yaml` |
+| 版本钉与链锁（pinyin / shuangpin 两链） | `schemes/win/*/scheme.yaml`、`chains/pinyin/*.lock.yaml` |
+
+实测：`jianyue` → 僭越、`chimeiwangliang` → 魑魅魍魉 等精简词表没有的词可出；
+`nihaoma` 因整词命中多了“你号码/你好嘛”整词候选。启动多读约 45 MB（一次性），
+每键耗时与 1.4.0 持平。native 用例 306/306，`check_plugins` 0 error。
+
 ### 单前驱 + 方案链记录（2026-11-28）
 
 用户要求顺序必须被保证，但加第 1 个、第 2 个插件都不能回头改已有插件；不需要

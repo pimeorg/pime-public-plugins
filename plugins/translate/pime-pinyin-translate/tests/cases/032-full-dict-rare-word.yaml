@@ -1,0 +1,10 @@
+name: full-dict-rare-word
+event: { type: text, text: jianyue }
+workspace:
+  plugin/pime-pinyin-parse/raw: jianyue
+  plugin/pime-pinyin-parse/syllables: [jian, yue]
+# “僭越”只在完整词表（pinyin.full.dict）里，精简词表没有。
+# 完整拼音必须能查到它，否则“别的输入法能打、这个打不出来”的问题依旧存在。
+expect:
+  handled: true
+  candidates_include: [僭越]

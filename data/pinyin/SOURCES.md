@@ -1,8 +1,9 @@
-# pinyin.dict 来源与生成
+# pinyin.dict / pinyin.full.dict 来源与生成
 
-`pinyin.dict` 是 `pime-pinyin-translate` 随包发布的紧凑词表。它不是 starter
-占位数据：为了支持简拼（`ws` → 我是）与整句合成，需要一份覆盖常用单字和词语、
-带词频的词表。
+`pinyin.dict` 是 `pime-pinyin-translate` 随包发布的精简词表，驱动简拼
+（`ws` → 我是）与整句合成；`pinyin.full.dict` 是同一来源的**全量**词表
+（1,612,327 条 / 约 45 MB），只用于完整音节的精确查找，保证精简时裁掉的词
+仍能通过完整拼音输入。两者都不是 starter 占位数据。
 
 ## 来源
 
@@ -78,12 +79,32 @@ python -I tools/pinyin_merge \
 ```sh
 cp data/pinyin/pinyin.dict \
    plugins/translate/pime-pinyin-translate/assets/pinyin.dict
+cp data/pinyin/pinyin.full.dict \
+   plugins/translate/pime-pinyin-translate/assets/pinyin.full.dict
 ```
 
-若需要更大词表，增大 `--singles` / `--words`，并同时提高插件的
-`kDictBytes`（当前 6 MB）/ `kMaxEntries`（当前 196,608）与 manifest 的
-`memory_mb`（当前 32）。当前词表已用到 181,656 条 / 4.1 MB，离两个上限都还有
-余量。
+## 全量词表
+
+`pinyin.full.dict` 是不裁剪的同一份数据：去掉 `--singles` / `--words` 上限
+（传一个大于总行数的值），再把 `extra.txt` 合并进去：
+
+```sh
+python -I tools/pinyin_dictgen \
+    --zi /path/to/rime_wanxiang/dicts/zi.dict.yaml \
+    --jichu /path/to/rime_wanxiang/dicts/jichu.dict.yaml \
+    --singles 100000000 --words 100000000 --max-word-chars 100 \
+    --out /tmp/pinyin.full.dict
+python -I tools/pinyin_merge --base /tmp/pinyin.full.dict \
+    --extra data/pinyin/extra.txt --out data/pinyin/pinyin.full.dict
+```
+
+输出仍按 `(首字母, 读音, -词频)` 排序，供插件做二分精确查找；实测 1,612,327
+条 / 47,208,214 字节，生成约 13 秒。逐条解析进 `Entry` 表会很慢，所以插件
+只把它当只读有序文本，完整音节命中时才二分查找。
+
+精简词表的上限仍是插件的静态缓冲：`kDictBytes` 6 MB、`kMaxEntries` 196,608
+条（当前用到 181,656 条 / 4.1 MB）。全量词表单独使用 `kFullDictBytes` 48 MB
+的只读缓冲，不占 `Entry` 表的容量。
 
 ## 字对搭配表
 
