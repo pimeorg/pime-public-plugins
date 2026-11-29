@@ -19,13 +19,23 @@
  *   - user bigrams: `next/<word1>\x1f<word2>` counters, exposed as `next`
  *     predictions after a commit.
  *
+ * The bigram's key is the last committed word, but only while the text before
+ * the caret still ends with it. The host reports that text after every commit
+ * and (in the Windows shell) after caret moves and app edits, and the report
+ * is kept in `ctx`. When the caret has moved into text we never typed, `ctx`
+ * no longer ends with `last`, and both learning and prediction go quiet
+ * instead of hanging a bigram off a word that is no longer next to the caret.
+ * Without a report `ctx` is built from our own commits, so `last` is by
+ * construction still the word before the caret.
+ *
  * The plugin observes `committed` from pime-candidates-format, so it runs after
  * format. Learned words for the *current* reading are re-surfaced by the
  * ranking plugin (which owns the same-call display budget); this plugin owns
  * the cross-word statistics and the next-word predictions.
  *
- * State: last/prev word, continuous-word chain, MRU list, undo record, seq.
- * Workspace in: format/committed, keymap/action, parse raw.
+ * State: last/prev word, text before the caret, continuous-word chain, MRU
+ * list, undo record, seq.
+ * Workspace in: format/committed, keymap/action, parse raw, surrounding text.
  * Workspace out: candidates, next, recent, last.
  */
 #include <pime/plugin_api.h>
@@ -49,6 +59,9 @@ constexpr uint32_t kMaxKey = 256;
 constexpr uint32_t kMaxRecent = 8;
 constexpr uint32_t kMaxLog = 65535;
 constexpr uint32_t kCountCap = 1000000000u;
+/* How much of the reported text before the caret is remembered: enough to
+ * still hold the last committed word, which the key is checked against. */
+constexpr uint32_t kKeptChars = 20;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
@@ -86,6 +99,15 @@ struct State {
     uint32_t undo_raw_len = 0;
     char undo_prev[kMaxText];
     uint32_t undo_prev_len = 0;
+    /* The bigram key the undo record has to decrement. */
+    char undo_next[kMaxText];
+    uint32_t undo_next_len = 0;
+    /* Text the host reported before the caret. The bigram key is valid only
+     * while this still ends with `last`; `ctx_reported` distinguishes "no
+     * text before the caret" from "the host never told us". */
+    char ctx[kMaxText];
+    uint32_t ctx_len = 0;
+    bool ctx_reported = false;
     uint64_t undo_ms = 0;
     uint32_t seq = 0;
 };
@@ -259,6 +281,12 @@ void load_state(const Frame& frame, State* state) {
         copy_text(state->undo_raw, &state->undo_raw_len, text, len);
     if (root.text("undo_prev", &text, &len))
         copy_text(state->undo_prev, &state->undo_prev_len, text, len);
+    if (root.text("undo_next", &text, &len))
+        copy_text(state->undo_next, &state->undo_next_len, text, len);
+    if (root.text("ctx", &text, &len)) {
+        copy_text(state->ctx, &state->ctx_len, text, len);
+        state->ctx_reported = true;
+    }
     uint64_t value = 0;
     if (root.uint("undo_ms", &value)) state->undo_ms = value;
     if (root.uint("seq", &value)) state->seq = static_cast<uint32_t>(value);
@@ -288,6 +316,8 @@ void write_state(Writer& w, const State& state) {
     if (state.undo_word_len) ++fields;
     if (state.undo_raw_len) ++fields;
     if (state.undo_prev_len) ++fields;
+    if (state.undo_next_len) ++fields;
+    if (state.ctx_len || state.ctx_reported) ++fields;
     if (state.undo_ms) ++fields;
     if (state.seq) ++fields;
     w.key("state");
@@ -323,6 +353,14 @@ void write_state(Writer& w, const State& state) {
     if (state.undo_prev_len) {
         w.key("undo_prev");
         w.text(state.undo_prev, state.undo_prev_len);
+    }
+    if (state.undo_next_len) {
+        w.key("undo_next");
+        w.text(state.undo_next, state.undo_next_len);
+    }
+    if (state.ctx_len || state.ctx_reported) {
+        w.key("ctx");
+        w.text(state.ctx, state.ctx_len);
     }
     if (state.undo_ms) {
         w.key("undo_ms");
@@ -409,6 +447,59 @@ uint32_t read_action(const Frame& frame, const char** out) {
     uint32_t len = 0;
     if (!span_text(frame.workspace_value(key.text), out, &len)) return 0;
     return len;
+}
+
+/* Text before the caret as the host reported it. Only `surrounding` events
+ * carry it; every other event keeps the copy from the last report, so a
+ * commit can be keyed on the text the caret actually sits after. An empty
+ * report is the host saying the caret is at the start of the field, which is
+ * just as authoritative as a non-empty one. */
+void read_context(const Frame& frame, State* state) {
+    const char* text = nullptr;
+    uint32_t len = 0;
+    if (!frame.context.text("surrounding_before", &text, &len) &&
+        !frame.event.text("before", &text, &len))
+        return;
+    const uint32_t offset = utf8_suffix_offset(text, len, kKeptChars);
+    copy_text(state->ctx, &state->ctx_len, text + offset, len - offset);
+    state->ctx_reported = true;
+}
+
+/* The bigram key, or 0 when `last` is not what the caret actually follows.
+ * `text`/`len` is the remembered text before the caret; the key is `last`
+ * while that text still ends with it, and empty otherwise. */
+uint32_t context_key(const char* text, uint32_t len, const char* last,
+                     uint32_t last_len, char* out, uint32_t cap) {
+    if (last_len == 0 || last_len >= cap) return 0;
+    if (len < last_len ||
+        !Frame::equal(text + len - last_len, last_len, last, last_len))
+        return 0;
+    for (uint32_t i = 0; i < last_len; ++i) out[i] = last[i];
+    out[last_len] = '\0';
+    return last_len;
+}
+
+/* The key a word committed now hangs off: the text before the caret as it
+ * stood before the word landed, so the previous word is the tail. The host's
+ * report already holds the new word when it arrives after a commit, so a
+ * trailing copy of it is stripped. */
+uint32_t committed_key(const State& state, const char* committed,
+                       uint32_t committed_len, char* out, uint32_t cap) {
+    const char* text = state.ctx_reported ? state.ctx : state.last;
+    uint32_t len = state.ctx_reported ? state.ctx_len : state.last_len;
+    if (len >= committed_len &&
+        Frame::equal(text + len - committed_len, committed_len, committed,
+                     committed_len))
+        len -= committed_len;
+    return context_key(text, len, state.last, state.last_len, out, cap);
+}
+
+/* The key predictions are made from: the text before the caret with the word
+ * that just landed at its end, which is exactly what the commit stored. */
+uint32_t prediction_key(const State& state, char* out, uint32_t cap) {
+    const char* text = state.ctx_reported ? state.ctx : state.last;
+    const uint32_t len = state.ctx_reported ? state.ctx_len : state.last_len;
+    return context_key(text, len, state.last, state.last_len, out, cap);
 }
 
 void append_log(const State* state, const char* tag, const char* raw,
@@ -544,17 +635,22 @@ void learned_for_raw(const char* raw, uint32_t raw_len, Item* items,
     }
 }
 
-void bigram_next(const State& state, Item* items, uint32_t* count) {
-    if (state.last_len == 0) return;
+/* Predictions for the bigram key: the words learned to follow `next_key`.
+ * `next_key` is empty when the caret no longer follows the last committed
+ * word, and then nothing is predicted rather than guessing from stale text. */
+void bigram_next(const char* next_key, uint32_t next_key_len, Item* items,
+                 uint32_t* count) {
+    if (next_key_len == 0) return;
     char prefix[kMaxKey];
     const uint32_t prefix_len =
-        make_key("next/", state.last, state.last_len, nullptr, 0, prefix);
+        make_key("next/", next_key, next_key_len, nullptr, 0, prefix);
     store_scan(prefix, prefix_len, kMaxItems, [&](const char* key,
                                                 uint32_t key_len,
                                                 const char* value,
                                                 uint32_t value_len) {
-        // Skip keys whose first word only starts with `last`: their separator
-        // sits deeper, and slicing here would yield half a word plus a 0x1f.
+        // Skip keys whose first word only starts with the context: their
+        // separator sits deeper, and slicing here would yield half a word
+        // plus a 0x1f.
         if (key_len <= prefix_len + 1 || key[prefix_len] != '\x1f')
             return true;
         const char* word = key + prefix_len + 1;
@@ -589,13 +685,14 @@ void bigram_next(const State& state, Item* items, uint32_t* count) {
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const State& state, const Item* candidates,
                     uint32_t candidate_count, const Item* next,
-                    uint32_t next_count) {
+                    uint32_t next_count, const char* next_key,
+                    uint32_t next_key_len) {
     Writer w(out, cap);
     w.map(4);
     write_state(w, state);
 
     w.key("workspace");
-    w.map(4);
+    w.map(5);
     w.key("candidates");
     w.array(candidate_count);
     for (uint32_t i = 0; i < candidate_count; ++i) {
@@ -630,6 +727,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.text(state.recent[i], state.recent_len[i]);
     w.key("last");
     w.text(state.last, state.last_len);
+    /* The word the `next` predictions were keyed on, so the predict plugin can
+     * drop them when the caret has since moved somewhere else. */
+    w.key("next_key");
+    w.text(next_key, next_key_len);
 
     w.key("handled");
     w.boolean(false);
@@ -677,6 +778,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     State state;
     load_state(frame, &state);
+    read_context(frame, &state);
 
     char raw[kMaxKey];
     const uint32_t raw_len = read_raw(frame, raw, sizeof(raw));
@@ -688,13 +790,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const uint64_t now = host_time(1);
 
     if (committed_len > 0) {
+        /* The word the new bigram hangs off; the undo record needs the same
+         * key, because by then the caret has moved past the word. */
+        char bigram_key[kMaxText];
+        const uint32_t bigram_key_len = committed_key(
+            state, committed, committed_len, bigram_key, sizeof(bigram_key));
+
         /* Undo record for the next backspace. */
         copy_text(state.undo_word, &state.undo_word_len, committed, committed_len);
         copy_text(state.undo_raw, &state.undo_raw_len, raw, raw_len);
         copy_text(state.undo_prev, &state.undo_prev_len, state.last, state.last_len);
+        copy_text(state.undo_next, &state.undo_next_len, bigram_key,
+                  bigram_key_len);
         state.undo_ms = now;
 
-        const uint32_t day = today();
         char key[kMaxKey];
         uint32_t key_len = make_key("word/", nullptr, 0, committed, committed_len, key);
         bump_counter(key, key_len, 1);
@@ -703,11 +812,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             bump_counter(key, key_len, 1);
         }
 
-        /* User bigram from the previously committed word. */
-        if (state.last_len > 0 && !(state.last_len == committed_len &&
-                                    Frame::equal(state.last, state.last_len,
-                                                 committed, committed_len))) {
-            key_len = make_key("next/", state.last, state.last_len, committed,
+        /* User bigram keyed on the text before the caret. */
+        if (bigram_key_len > 0) {
+            key_len = make_key("next/", bigram_key, bigram_key_len, committed,
                                committed_len, key);
             bump_counter(key, key_len, 1);
         }
@@ -742,6 +849,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (state.last_len > 0)
             copy_text(state.prev, &state.prev_len, state.last, state.last_len);
         copy_text(state.last, &state.last_len, committed, committed_len);
+        /* The caret now sits after the committed word. The host's next report
+         * overwrites this; until then the prediction key has to see the word. */
+        append_text(state.ctx, &state.ctx_len, committed, committed_len);
     } else if (text_equal(action, action_len, "backspace") &&
                state.undo_word_len > 0 &&
                now >= state.undo_ms &&
@@ -755,8 +865,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                                state.undo_word, state.undo_word_len, key);
             decrement_counter(key, key_len);
         }
-        if (state.undo_prev_len > 0) {
-            key_len = make_key("next/", state.undo_prev, state.undo_prev_len,
+        if (state.undo_next_len > 0) {
+            key_len = make_key("next/", state.undo_next, state.undo_next_len,
                                state.undo_word, state.undo_word_len, key);
             decrement_counter(key, key_len);
         }
@@ -769,9 +879,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         copy_text(state.chain_raw, &state.chain_raw_len, "", 0);
         copy_text(state.last, &state.last_len, state.undo_prev,
                   state.undo_prev_len);
+        /* The word is gone from the document, so it must not stay the tail of
+         * the text the next prediction is keyed on. */
+        if (state.ctx_len >= state.undo_word_len &&
+            Frame::equal(state.ctx + state.ctx_len - state.undo_word_len,
+                         state.undo_word_len, state.undo_word,
+                         state.undo_word_len))
+            state.ctx_len -= state.undo_word_len;
+        state.ctx[state.ctx_len] = '\0';
         state.undo_word_len = 0;
         state.undo_raw_len = 0;
         state.undo_prev_len = 0;
+        state.undo_next_len = 0;
         state.undo_ms = 0;
     }
 
@@ -799,18 +918,23 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     Item next[kMaxItems];
     uint32_t next_count = 0;
-    if (g_enabled) bigram_next(state, next, &next_count);
+    char next_key[kMaxText];
+    uint32_t next_key_len = 0;
+    if (g_enabled) {
+        next_key_len = prediction_key(state, next_key, sizeof(next_key));
+        bigram_next(next_key, next_key_len, next, &next_count);
+    }
     if (next_count > g_max_candidates) next_count = g_max_candidates;
 
     return respond(out, cap, out_len, state, candidates, candidate_count, next,
-                   next_count);
+                   next_count, next_key, next_key_len);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
                                       uint32_t cap, uint32_t* out_len) {
     if (!out_len) return PIME_INVALID;
     State state;
-    return respond(out, cap, out_len, state, nullptr, 0, nullptr, 0);
+    return respond(out, cap, out_len, state, nullptr, 0, nullptr, 0, nullptr, 0);
 }
 
 PIME_EXPORT void pime_shutdown(void) {

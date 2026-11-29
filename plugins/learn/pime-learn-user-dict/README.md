@@ -18,7 +18,13 @@
 |---|---|
 | 任意事件（带 `plugin/pime-candidates-format/committed`） | 记录一次提交：计数、日志、二元组、连续造词、MRU |
 | `key` 且 `plugin/pime-keymap-default/action == backspace` | 在 `undo_window_ms` 内撤销上一次提交的计数，并写日志墓碑 |
+| `surrounding`（`context.surrounding_before` 或 `event.before`） | 更新记住的光标前文本 |
 | 其他事件 | 只做查询：按当前 raw 取回学过的词，按 last 生成 `next` |
+
+二元组的键是 `last`（最近提交的词），**前提是宿主上报的光标前文本仍以它结尾**。
+光标移到别处、应用自己删字后，上报文本不再以 `last` 结尾，本插件既不学习新
+二元组也不给 `next`，而不是把二元组挂到一个已经不在光标前的词上。宿主从未
+上报文本时，`last` 按构造就是光标前的词，行为与旧版一致。
 
 `handled` 恒为 `false`：学习插件不改按键语义。
 
@@ -29,6 +35,7 @@
 | `plugin/pime-candidates-format/committed` | 本次调用提交的文本 |
 | `plugin/pime-keymap-default/action` | `backspace` 触发撤销 |
 | `plugin/pime-pinyin-parse/raw` | 当前码串（也接受五笔/仓颉/九键/英文的 `raw`/`code`） |
+| `context.surrounding_before` / `event.before` | 光标前文本，用于校验二元组键 |
 | `plugin/pime-special-candidates/candidates` | 合并来源 1 |
 | `plugin/pime-pinyin-rank/candidates` | 合并来源 2 |
 | `plugin/pime-rank-default/candidates` | 合并来源 3 |
@@ -40,6 +47,7 @@
 |---|---|---|
 | `plugin/pime-learn-user-dict/candidates` | candidate[] | 当前码串学过的词（`source=user`，注释「自造」）＋原有候选 |
 | `plugin/pime-learn-user-dict/next` | candidate[] | 上次提交词的二元组后继（`source=user-bigram`） |
+| `plugin/pime-learn-user-dict/next_key` | text | `next` 所用的二元组键；为空表示当前光标前不是 `last`，`next` 也为空 |
 | `plugin/pime-learn-user-dict/recent` | text[] | 最近提交的 MRU 词表 |
 | `plugin/pime-learn-user-dict/last` | text | 最近一次提交的词 |
 

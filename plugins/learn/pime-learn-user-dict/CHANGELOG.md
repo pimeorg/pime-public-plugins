@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 1.1.0
+
+- 增强：二元组改以「宿主上报的光标前文本仍以最近提交词结尾」为前提。光标移走、
+  应用自己删字后，学习与预测都停下，而不是把后继挂到一个已经不在光标前的词上；
+  宿主从未上报文本时行为与 1.0.1 一致。
+- 新增：读 `surrounding` 事件（`context.surrounding_before` / `event.before`），
+  记住光标前文本；撤销时同时撤掉当时的二元组键。
+- 新增：workspace 键 `next_key`，写明 `next` 所依据的二元组键；为空表示当前光标
+  前不是 `last`，`next` 也为空。`pime-predict-context` 用它校验上下文。
+- 新增：能力声明 `surrounding.read`。
+
 ## 1.0.1
 
 - 修复：按前缀扫描 `pair/` / `next/` 时，更长的首词（如「你们」之于「你」）
