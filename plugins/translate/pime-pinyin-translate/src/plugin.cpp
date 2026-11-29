@@ -43,8 +43,9 @@ constexpr uint32_t kMaxEntries = 196608;
 constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
 /* Complete rime-wanxiang word list (1.6M entries). It is not walked entry by
  * entry: only exact, complete-syllable readings are looked up in it, so the
- * rare words the compact lattice skips are still reachable at full pinyin. */
-constexpr uint32_t kFullDictBytes = 48 * 1024 * 1024;
+ * rare words the compact lattice skips are still reachable at full pinyin.
+ * Loaded by pointer (asset.map) into host-provided linear memory, not copied
+ * into a static buffer. */
 /* "全部" asks for every candidate the dictionary can offer. The beam below
  * only keeps its best kBeam paths, so full-input dictionary matches are also
  * recorded separately; this is the ceiling for that list (and for the
@@ -77,7 +78,7 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_dict[kDictBytes];
 uint32_t g_dict_len = 0;
 bool g_dict_loaded = false;
-alignas(8) uint8_t g_full[kFullDictBytes];
+const uint8_t* g_full = nullptr;
 uint32_t g_full_len = 0;
 uint32_t g_full_body = 0;
 bool g_full_loaded = false;
@@ -529,27 +530,18 @@ void exact_edges(uint32_t position) {
 }
 
 bool load_full() {
-    if (g_full_loaded) return g_full_len > 0;
+    if (g_full_loaded) return g_full != nullptr;
     g_full_loaded = true;
     AssetHandle handle;
     if (!asset_open("pinyin.full.dict", &handle)) return false;
+    /* Map, don't copy: the host places the file in memory we can read in place
+     * and hands back a pointer. The handle is kept open for the plugin
+     * lifetime (the native runtime returns a pointer into the open asset). */
+    const void* mapped = nullptr;
     uint32_t size = 0;
-    bool ok = asset_size(handle, &size) && size > 0 &&
-              size + 64 <= sizeof(g_full);
-    /* The core caps one asset.read at 4 MB; the full list is ~47 MB. */
-    constexpr uint32_t kAssetChunk = 4 * 1024 * 1024;
-    uint32_t offset = 0;
-    while (ok && offset < size) {
-        uint32_t chunk = size - offset;
-        if (chunk > kAssetChunk) chunk = kAssetChunk;
-        uint32_t got = 0;
-        ok = asset_read(handle, offset, chunk, g_full + offset,
-                        sizeof(g_full) - offset, &got) &&
-             got == chunk;
-        if (ok) offset += got;
-    }
-    asset_close(handle);
-    if (!ok) return false;
+    if (!asset_map(handle, &mapped, &size) || !mapped || size == 0)
+        return false;
+    g_full = static_cast<const uint8_t*>(mapped);
     g_full_len = size;
 
     /* Skip the comment header so the search range holds data lines only. */
@@ -1367,6 +1359,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_dict_loaded = false;
     g_dict_len = 0;
     g_full_loaded = false;
+    g_full = nullptr;
     g_full_len = 0;
     g_full_body = 0;
     g_exact_direct_count = 0;
@@ -1537,6 +1530,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_dict_loaded = false;
     g_dict_len = 0;
     g_full_loaded = false;
+    g_full = nullptr;
     g_full_len = 0;
     g_full_body = 0;
     g_exact_direct_count = 0;

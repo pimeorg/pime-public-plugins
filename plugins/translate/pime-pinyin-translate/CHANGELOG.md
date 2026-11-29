@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+- 全量词表改用 `asset.map` 零拷贝指针：core 把 `pinyin.full.dict` 直接读进
+  WASM 线性内存，返回 guest 内地址，插件当只读指针使用。去掉 48 MB 静态
+  缓冲（`kFullDictBytes`）和 4 MB 分块的 CBOR 拷贝；core 侧也不再保留 47 MB
+  的 host 缓冲（open 变懒加载，map 时直接落盘→guest）。
+- `memory_mb` 仍为 96：WASM 实例的线性内存堆按 manifest 的 `memory_mb` 分配，
+  这块零拷贝区域就放在同一堆里。
+- 行为不变（查找结果、排序、用例全部通过）；启动耗时主要由 core 加载插件时
+  的包哈希决定，本版基本持平。
+
 ## 1.5.0
 
 - 新增 `pinyin.full.dict` 资产：rime-wanxiang 全量词语（1,612,327 条，约

@@ -73,7 +73,8 @@ python -I tools/pinyin_merge \
 这些是显式的数据覆盖，不是代码里的特例分支；换用带上下文 LM 的排序插件后
 可以撤销。合并是幂等的：在 181,616 条基础词表上新增 40 条、改写 78 条词频，
 当前产物 181,656 行 / 4,313,422 字节（约 4.1 MB）。词表超过 core 单次
-`asset.read` 的 4 MB 上限，翻译插件改为按 1 MB 分块读取（见插件 README）。
+`asset.read` 的 4 MB 上限，翻译插件改为按 1 MB 分块读取（见插件 README）；
+全量词表则整体走 `asset.map` 零拷贝指针。
 然后同步到插件资产：
 
 ```sh
@@ -103,8 +104,9 @@ python -I tools/pinyin_merge --base /tmp/pinyin.full.dict \
 只把它当只读有序文本，完整音节命中时才二分查找。
 
 精简词表的上限仍是插件的静态缓冲：`kDictBytes` 6 MB、`kMaxEntries` 196,608
-条（当前用到 181,656 条 / 4.1 MB）。全量词表单独使用 `kFullDictBytes` 48 MB
-的只读缓冲，不占 `Entry` 表的容量。
+条（当前用到 181,656 条 / 4.1 MB）。全量词表不再占静态缓冲：插件用
+`asset.map` 拿到 core 直接写入 guest 线性内存的零拷贝指针，只读、不占 `Entry`
+表容量。
 
 ## 字对搭配表
 

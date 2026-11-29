@@ -812,3 +812,14 @@ plugins/recognize/pime-asr-{volc,tencent,funasr}/
 - **构建**：`cmake --build build/native --target plugins_packages` 产出
   `build/native/package/pime-plugin-pime-asr-*-1.0.0/`，与 Android 侧 assets
   里的副本逐字节一致；`check_plugins` 0 error。
+
+## 全量词表零拷贝（pinyin-translate 1.5.1）
+
+- `asset.map` 在 WASM 运行时落地：core 用 `wasm_runtime_module_malloc` 在 guest
+  线性内存里开一块区域，`read_file_range` 直接落盘进去，返回 guest 地址；插件
+  把 `pinyin.full.dict` 当只读指针用。native/Lua 仍返回 host 指针。
+- 去掉插件的 48 MB 静态缓冲与 4 MB 分块 CBOR 拷贝；core 的 asset open 改懒加载，
+  `map` 时才读盘，host 不再常驻 47 MB 拷贝。
+- WASM 实例堆按 manifest `memory_mb` 分配（下限 8 MB）；全量词表依赖 96 MB。
+- 用例 306 条全过；`check_plugins` 0 error / 2 warning；链 lock 与 dist/schemes
+  已按 1.5.1 重生成。启动耗时主要由包哈希决定，与 1.5.0 基本持平。

@@ -150,6 +150,23 @@ pime_status pime_host_asset(const uint8_t* op, const uint8_t* in, uint32_t in_le
         if (out_len) *out_len = w.size();
         return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
     }
+    if (opcode == 4) { /* map: hand back the in-process buffer address */
+        AssetEntry* entry = entry_for(request_handle(request));
+        if (!entry) return envelope(out, cap, out_len, PIME_NOT_FOUND);
+        Writer w(out, cap);
+        w.map(2);
+        w.key("status");
+        w.u64(0);
+        w.key("result");
+        w.map(2);
+        w.key("size");
+        w.u64(entry->data.size());
+        w.key("ptr");
+        w.u64(static_cast<uint64_t>(
+            reinterpret_cast<uintptr_t>(entry->data.data())));
+        if (out_len) *out_len = w.size();
+        return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
+    }
     if (opcode == 5) { /* close */
         return envelope(out, cap, out_len, PIME_OK);
     }

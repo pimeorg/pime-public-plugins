@@ -132,6 +132,34 @@ inline bool asset_read(AssetHandle handle, uint32_t offset, uint32_t len,
     return true;
 }
 
+/* Maps the whole asset into this plugin's linear memory and returns a pointer
+ * to it (host places the bytes once; nothing is copied again). The mapping
+ * stays valid after asset_close and until the module is torn down. */
+inline bool asset_map(AssetHandle handle, const void** ptr, uint32_t* size) {
+    uint8_t request[128];
+    Writer w(request, sizeof(request));
+    w.map(1);
+    w.key("handle");
+    w.u64(handle.id);
+    if (!w.ok()) return false;
+
+    uint8_t response[256];
+    uint32_t response_len = 0;
+    if (!detail::asset_call(detail::kAssetMap, request, w.size(), response,
+                            sizeof(response), &response_len))
+        return false;
+    Span result;
+    if (!detail::envelope_ok(response, response_len, &result)) return false;
+    MapView map = MapView::of(result);
+    uint64_t address = 0;
+    uint64_t length = 0;
+    if (!map.uint("ptr", &address) || !map.uint("size", &length)) return false;
+    if (ptr) *ptr = reinterpret_cast<const void*>(
+        static_cast<uintptr_t>(address));
+    if (size) *size = static_cast<uint32_t>(length);
+    return true;
+}
+
 inline void asset_close(AssetHandle handle) {
     if (!handle.valid()) return;
     uint8_t request[128];

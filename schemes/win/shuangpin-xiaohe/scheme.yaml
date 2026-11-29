@@ -11,7 +11,7 @@ plugins:
   - { id: pime-shuangpin-standard, version: 1.1.1 }
   - { id: pime-pinyin-parse, version: 1.1.5 }
   - { id: pime-shape-parse, version: 1.0.0 }
-  - { id: pime-pinyin-translate, version: 1.5.0 }
+  - { id: pime-pinyin-translate, version: 1.5.1 }
   - { id: pime-pinyin-rank, version: 1.4.1 }
   - { id: pime-special-candidates, version: 1.0.0 }
   - { id: pime-shortcuts, version: 1.0.1 }
