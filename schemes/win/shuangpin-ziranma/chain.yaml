@@ -8,6 +8,7 @@ core: ">=1.0.0"
 
 plugins:
   - { id: pime-keymap-default, role: preprocess }
+  - { id: pime-punctuation-zh, after: pime-keymap-default, role: preprocess }
   - { id: pime-shuangpin-standard, after: pime-keymap-default, role: preprocess,
       settings: { scheme: ziranma } }
   - { id: pime-pinyin-parse, after: pime-shuangpin-standard, role: parse }

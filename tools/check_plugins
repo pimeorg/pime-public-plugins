@@ -278,6 +278,23 @@ def check_manifest(plugin_dir: Path, role_dir: str, report: Report,
             report.error(where, f"setting '{setting['key']}' has unknown type")
         if setting.get("type") == "enum" and not setting.get("values"):
             report.error(where, f"enum setting '{setting['key']}' needs values")
+        if setting.get("scope") not in (None, "general", "advanced"):
+            report.error(where,
+                         f"setting '{setting['key']}' scope must be general or advanced")
+        order = setting.get("order")
+        if order is not None and (not isinstance(order, int) or order < 0):
+            report.error(where, f"setting '{setting['key']}' order must be a non-negative integer")
+        for field in ("label", "description"):
+            if field in setting and not isinstance(setting[field], str):
+                report.error(where, f"setting '{setting['key']}' {field} must be a string")
+        labels = setting.get("value_labels")
+        if labels is not None:
+            if setting.get("type") != "enum":
+                report.error(where,
+                             f"setting '{setting['key']}' value_labels only applies to enums")
+            elif not isinstance(labels, list) or len(labels) != len(setting.get("values") or []):
+                report.error(where,
+                             f"setting '{setting['key']}' value_labels must match values length")
 
     for required in ("README.md", "CHANGELOG.md", "CMakeLists.txt"):
         if not (plugin_dir / required).exists():

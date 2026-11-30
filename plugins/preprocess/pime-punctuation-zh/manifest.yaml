@@ -1,6 +1,6 @@
-description: 中文标点：半角标点转全角，引号样式可配置
+description: 中文标点：按光标上下文决定全角/半角，引号样式可配置
 id: pime-punctuation-zh
-version: 1.2.0
+version: 2.0.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -12,7 +12,7 @@ after: pime-keymap-default
 platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
             linux-x64, linux-arm64, android-arm64, android-x64, ios-arm64, ios-x64, harmony-arm64, harmony-x64]
 entry: pime_process
-capabilities: [input.read, output.emit, workspace]
+capabilities: [input.read, output.emit, workspace, surrounding.read]
 requires: []
 limits:
   memory_mb: 8
@@ -25,7 +25,8 @@ limits:
   max_frame_bytes: 65536
 budget: { sync_us: 30, async_ms: 20 }
 settings:
-  - { key: enabled, type: bool, default: true }
-  - { key: quotes, type: enum, values: [chinese, straight], default: chinese }
-  - { key: braces, type: enum, values: [fullwidth, corner], default: fullwidth }
-  - { key: multi_char, type: bool, default: false }
+  - { key: mode, type: enum, values: [smart, full, half], default: smart, label: 标点风格, description: 智能按光标上下文选择全角或半角, scope: general, order: 10, value_labels: [智能, 全角, 半角] }
+  - { key: quotes, type: enum, values: [chinese, straight], default: chinese, label: 引号样式, description: 中文引号自动交替成对，或直接使用直引号, scope: general, order: 20, value_labels: [中文引号, 直引号] }
+  - { key: braces, type: enum, values: [fullwidth, corner], default: fullwidth, label: 括号样式, description: 花括号使用全角或直角引号, scope: general, order: 30, value_labels: [全角括号, 直角引号] }
+  - { key: multi_char, type: bool, default: false, label: 多字符标点, description: ^ 输入省略号、_ 输入破折号, scope: advanced }
+  - { key: enabled, type: bool, default: true, label: 启用中文标点, scope: advanced }

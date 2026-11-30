@@ -7,11 +7,11 @@ chain: default
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.3.0
-  code_hash: sha256:0c68f25eca90e307bc21c113f197e7a155c6f50efb827e1c9749163b7caca73b
+  version: 1.3.1
+  code_hash: sha256:8089e8da411f0b51aea71b62de442a45096efb5b98249d53590d705beda3132d
 - id: pime-pinyin-parse
-  version: 1.3.0
-  code_hash: sha256:b9af6f78a6d065e405af9abf7cf116c03c69d1ef48eab715e37217de0f352a65
+  version: 1.3.1
+  code_hash: sha256:507e7593f65a7e4d5bed083e6de3fc3da24cd91b4c81a39a47b3bca53aded31f
 - id: pime-shape-parse
   version: 1.0.0
   code_hash: sha256:403435842d5a68cc9a1e0b887f9c10347c20f01798c5c6eaf481f5647330fa48
@@ -19,8 +19,8 @@ plugins:
   version: 1.6.0
   code_hash: sha256:be86539b1bc119cba5afd2fabd332147229d119046d41357e9d99d9088b87697
 - id: pime-pinyin-rank
-  version: 1.4.2
-  code_hash: sha256:e1b9a6d7f77fb82a8668c56538349cad2ae14e438ab74bedfbe4c4e716b171cb
+  version: 1.4.3
+  code_hash: sha256:96417320ea21ffe6bfeae4c96fd886c76d8a194cbe4765cdceaa76267d2ca0e3
 - id: pime-special-candidates
   version: 1.0.0
   code_hash: sha256:fe90d8a425170c2996c203062291bdf31ff442519c5a477e4fe046ffa2d4cd43
@@ -40,8 +40,8 @@ plugins:
   version: 1.0.0
   code_hash: sha256:380fa9e72ca18f43ccc6aebd698ec83ec4e2da6239e9d35c1e6df440218cd3ec
 - id: pime-candidates-format
-  version: 1.5.1
-  code_hash: sha256:91fe22dde4f1ce0be9b7631aeb69bd6d5e18dd346e8029c3e319a136b6592d1c
+  version: 1.5.2
+  code_hash: sha256:da60154bd7f697a1c93e8f85eccb41e502789afea59be1ababf4a6bebf57b3c9
 - id: pime-learn-user-dict
   version: 1.1.0
   code_hash: sha256:054d7bdcda88c030761a99aae67e0328e36390e1b854ce0feeb1fe4e879cae22
@@ -49,8 +49,8 @@ plugins:
   version: 1.2.1
   code_hash: sha256:d8bdeb495e14be7cbfa3d2fbfe2f12b399bcca2e19e020fd6bf1b7d0670611d2
 - id: pime-app-mode
-  version: 1.0.0
-  code_hash: sha256:4e22898cc1ae63cd02e63ef3b0135f3a01d13409082c8650d101502eeed1cd5a
+  version: 1.0.1
+  code_hash: sha256:ed3415a105ea9d44fb4561d617d658b0bfc690d9a1bdba94553a01e7190a42fb
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

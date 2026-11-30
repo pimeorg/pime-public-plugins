@@ -1,6 +1,6 @@
 description: 学习：按应用记忆中/英输入模式
 id: pime-app-mode
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -29,4 +29,4 @@ settings:
   - { key: enabled, type: bool, default: true }
   - { key: remember, type: bool, default: true }
   - { key: observe, type: bool, default: true }
-  - { key: default_mode, type: enum, values: [zh, en], default: zh }
+  - { key: default_mode, type: enum, values: [zh, en], default: zh, label: 启动默认中英文, description: 新应用首次使用时的输入模式, scope: general, order: 20, value_labels: [中文, 英文] }

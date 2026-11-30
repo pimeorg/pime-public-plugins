@@ -1,0 +1,8 @@
+name: mode-full-ignores-ascii-context
+settings: { mode: full }
+context: { surrounding_before: "abc" }
+event: { type: text, text: "," }
+expect:
+  handled: true
+  commands:
+    - { type: commit, text: "，" }

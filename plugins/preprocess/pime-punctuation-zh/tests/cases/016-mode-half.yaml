@@ -1,0 +1,6 @@
+name: mode-half-passthrough
+settings: { mode: half }
+event: { type: text, text: "," }
+expect:
+  handled: false
+  commands: []

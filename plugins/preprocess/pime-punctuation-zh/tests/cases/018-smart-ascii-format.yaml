@@ -1,0 +1,6 @@
+name: smart-ascii-format-half
+context: { surrounding_before: "https://example.com" }
+event: { type: text, text: "," }
+expect:
+  handled: false
+  commands: []

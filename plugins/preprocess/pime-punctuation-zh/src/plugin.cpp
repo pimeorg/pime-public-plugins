@@ -1,9 +1,13 @@
 /*
- * pime-punctuation-zh: half-width ASCII punctuation -> Chinese punctuation.
+ * pime-punctuation-zh: decide and emit Chinese punctuation.
  *
- * Converted from the Lua original to WASM so the behaviour is covered by the
- * native simulator. The mapping table keeps the first-batch defaults; new
- * settings cover the remaining "full punctuation set" items:
+ * mode:
+ *   - smart (default): read surrounding_before/after from frame.context and
+ *     pick full-width for Chinese prose, half-width for strict ASCII formats;
+ *   - full: always convert;
+ *   - half: never convert (the host types the key as ASCII).
+ *
+ * Other settings:
  *   - braces:  "{ }" -> full-width braces (default) or corner brackets "「」";
  *   - multi_char: "^" -> "……", "_" -> "——" (multi-character output);
  *   - quotes: chinese (alternating “ ” / ‘ ’) or straight (pass through).
@@ -23,6 +27,8 @@
 #include <pimeplug/text.hpp>
 #include <pimeplug/workspace.hpp>
 
+#include "smart.hpp"
+
 using namespace pimeplug;
 
 namespace {
@@ -35,6 +41,9 @@ bool g_enabled = true;
 bool g_chinese_quotes = true;
 bool g_corner_braces = false;
 bool g_multi_char = false;
+
+enum Mode { kSmart = 0, kFull = 1, kHalf = 2 };
+int g_mode = kSmart;
 
 struct Mapping {
     char input;
@@ -94,6 +103,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_chinese_quotes = true;
     g_corner_braces = false;
     g_multi_char = false;
+    g_mode = kSmart;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -109,6 +119,16 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     uint32_t braces_len = 0;
     if (settings.text("braces", &braces, &braces_len))
         g_corner_braces = text_equal(braces, braces_len, "corner");
+    const char* mode = nullptr;
+    uint32_t mode_len = 0;
+    if (settings.text("mode", &mode, &mode_len)) {
+        if (text_equal(mode, mode_len, "full"))
+            g_mode = kFull;
+        else if (text_equal(mode, mode_len, "half"))
+            g_mode = kHalf;
+        else
+            g_mode = kSmart;
+    }
     return PIME_OK;
 }
 
@@ -128,7 +148,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool has_type = frame.event.text("type", &type, &type_len);
     const bool is_text = has_type && text_equal(type, type_len, "text");
     const bool is_key = has_type && text_equal(type, type_len, "key");
-    if (!g_enabled || (!is_text && !is_key))
+    if (!g_enabled || (!is_text && !is_key) || g_mode == kHalf)
+        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+
+    /* The host marks keys it routed as raw input (an apostrophe used as a
+     * pinyin syllable separator); those are never rewritten. */
+    bool literal = false;
+    if (frame.event.boolean("literal", &literal) && literal)
         return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
 
     /* Shift is how "?" ":" and friends are typed, so only Ctrl/Alt/Meta
@@ -150,8 +176,29 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
 
     const char input = raw[0];
+
+    /* smart: the caret's neighbourhood decides; full: always convert. */
+    const char* before = "";
+    uint32_t before_len = 0;
+    if (!frame.context.text("surrounding_before", &before, &before_len)) {
+        before = "";
+        before_len = 0;
+    }
+    const char* after = "";
+    uint32_t after_len = 0;
+    if (!frame.context.text("surrounding_after", &after, &after_len)) {
+        after = "";
+        after_len = 0;
+    }
+    auto full_width = [&]() -> bool {
+        if (g_mode == kFull) return true;
+        return !punct::is_ascii_format(input, before, before_len, after,
+                                       after_len) &&
+               punct::prefers_full_width(before, before_len, after, after_len);
+    };
+
     if (input == '"' || input == '\'') {
-        if (!g_chinese_quotes)
+        if (!g_chinese_quotes || !full_width())
             return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
         const char* text = nullptr;
         uint32_t text_len = 0;
@@ -165,7 +212,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, !quote_open, true, text, text_len, true);
     }
 
-    if (input == '{' || input == '}') {
+    if ((input == '{' || input == '}') && full_width()) {
         const char* text = nullptr;
         if (g_corner_braces)
             text = input == '{' ? "「" : "」";
@@ -174,13 +221,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, has_quote, has_quote, text, 3, true);
     }
 
-    if (g_multi_char && input == '^')
+    if (g_multi_char && input == '^' && full_width())
         return respond(out, cap, out_len, has_quote, has_quote, "……", 6, true);
-    if (g_multi_char && input == '_')
+    if (g_multi_char && input == '_' && full_width())
         return respond(out, cap, out_len, has_quote, has_quote, "——", 6, true);
 
     for (const Mapping& entry : kMappings) {
         if (entry.input != input) continue;
+        if (!full_width())
+            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
+                           false);
         return respond(out, cap, out_len, has_quote, has_quote, entry.output,
                        cstr_len(entry.output), true);
     }
@@ -198,6 +248,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_chinese_quotes = true;
     g_corner_braces = false;
     g_multi_char = false;
+    g_mode = kSmart;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

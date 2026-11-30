@@ -1,0 +1,7 @@
+name: literal-apostrophe-passthrough
+# The host routes an apostrophe inside a pinyin composition as raw input
+# (syllable separator), so the plugin must not rewrite it.
+event: { type: key, keycode: 222, text: "'", literal: true }
+expect:
+  handled: false
+  commands: []

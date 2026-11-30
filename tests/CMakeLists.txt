@@ -24,8 +24,9 @@ foreach(_rel IN LISTS _plugin_manifests)
         continue()
     endif()
     string(REPLACE "-" "_" _target "sim_${_id}")
+    file(GLOB _sources "${PIME_PLUGIN_ROOT}/plugins/${_role}/${_id}/src/*.cpp")
     add_executable(${_target}
-        "${PIME_PLUGIN_ROOT}/plugins/${_role}/${_id}/src/plugin.cpp"
+        ${_sources}
         "${CMAKE_CURRENT_SOURCE_DIR}/host/sim_main.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/host/sim_stubs.cpp")
     target_include_directories(${_target} PRIVATE

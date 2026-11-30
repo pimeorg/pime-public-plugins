@@ -7,20 +7,20 @@ chain: '86'
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.2.0
-  code_hash: sha256:unbuilt
+  version: 1.3.1
+  code_hash: sha256:8089e8da411f0b51aea71b62de442a45096efb5b98249d53590d705beda3132d
 - id: pime-wubi-parse
   version: 1.1.1
-  code_hash: sha256:unbuilt
+  code_hash: sha256:7b8ab3eafe77c2abac2793adb9bed87797a95d6dab7c470812661e3e70effb88
 - id: pime-wubi-translate
   version: 1.1.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:7273abbb6ded38aaf49ecbc40d438bdbf764ab41608158333b921cc3b7d8e3d2
 - id: pime-rank-default
   version: 1.0.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:7ad4bfe3175769480f9abd9c2a804607b2af1da825af7f3a49cd8256d0f9a45a
 - id: pime-candidates-format
-  version: 1.3.3
-  code_hash: sha256:unbuilt
+  version: 1.5.2
+  code_hash: sha256:da60154bd7f697a1c93e8f85eccb41e502789afea59be1ababf4a6bebf57b3c9
 - id: pime-learn-frequency
   version: 1.0.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

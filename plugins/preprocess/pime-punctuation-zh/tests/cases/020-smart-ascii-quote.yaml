@@ -1,0 +1,6 @@
+name: smart-ascii-quote-passthrough
+context: { surrounding_before: "hello" }
+event: { type: text, text: "\"" }
+expect:
+  handled: false
+  commands: []
