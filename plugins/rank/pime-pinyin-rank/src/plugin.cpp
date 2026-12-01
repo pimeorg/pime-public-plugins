@@ -327,15 +327,45 @@ void apply_base_boosts(Candidate* list, uint32_t count) {
     }
 }
 
+/* Stable merge sort, score descending. The old insertion sort was O(n^2) and
+ * dominated the keystroke once the candidate list reached the thousands. */
+Candidate g_sort_scratch[kMaxCandidates];
+
 void sort_candidates(Candidate* list, uint32_t count) {
-    for (uint32_t i = 1; i < count; ++i) {
-        const Candidate value = list[i];
-        uint32_t j = i;
-        while (j > 0 && list[j - 1].score < value.score) {
-            list[j] = list[j - 1];
-            --j;
+    if (count < 2) return;
+    if (count <= 24) { /* insertion sort wins on tiny lists */
+        for (uint32_t i = 1; i < count; ++i) {
+            const Candidate value = list[i];
+            uint32_t j = i;
+            while (j > 0 && list[j - 1].score < value.score) {
+                list[j] = list[j - 1];
+                --j;
+            }
+            list[j] = value;
         }
-        list[j] = value;
+        return;
+    }
+    Candidate* src = list;
+    Candidate* dst = g_sort_scratch;
+    for (uint32_t width = 1; width < count; width <<= 1) {
+        for (uint32_t lo = 0; lo < count; lo += width << 1) {
+            uint32_t mid = lo + width;
+            if (mid > count) mid = count;
+            uint32_t hi = lo + (width << 1);
+            if (hi > count) hi = count;
+            uint32_t a = lo, b = mid, out = lo;
+            while (a < mid && b < hi)
+                dst[out++] =
+                    (src[b].score > src[a].score) ? src[b++] : src[a++];
+            while (a < mid) dst[out++] = src[a++];
+            while (b < hi) dst[out++] = src[b++];
+        }
+        Candidate* tmp = src;
+        src = dst;
+        dst = tmp;
+    }
+    if (src != list) {
+        for (uint32_t i = 0; i < count; ++i) list[i] = src[i];
     }
 }
 

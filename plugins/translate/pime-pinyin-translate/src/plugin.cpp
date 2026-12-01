@@ -868,6 +868,38 @@ uint32_t text_hash(const char* text, uint32_t len) {
     return hash;
 }
 
+/* Dedup table for build_candidates: maps a candidate text hash to the index
+ * (+1) of the accepted candidate in the output list; 0 marks an empty slot.
+ * Open addressing, reset per build. Replaces the old linear scan that made
+ * the direct-match fill O(n^2) once the candidate list reached thousands. */
+constexpr uint32_t kDedupSlots = 1u << 14; /* 16384, comfortably > kMaxCandidates */
+constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
+uint32_t g_dedup[kDedupSlots];      /* index+1 of the accepted candidate */
+uint32_t g_dedup_gen[kDedupSlots];  /* generation that wrote the slot */
+uint32_t g_dedup_cur = 0;           /* current generation; ++ = O(1) clear */
+
+void reset_dedup() {
+    if (++g_dedup_cur == 0) { /* wrapped: wipe stamps once */
+        for (uint32_t i = 0; i < kDedupSlots; ++i) g_dedup_gen[i] = 0;
+        g_dedup_cur = 1;
+    }
+}
+
+/* Slot to record a new accepted index in, or kNoSlot if `text` already occurs
+ * in list[0..count). Generation stamps make reset O(1). */
+uint32_t dedup_slot(const Candidate* list, uint32_t count, const char* text,
+                    uint32_t len) {
+    uint32_t slot = text_hash(text, len) & (kDedupSlots - 1);
+    for (uint32_t probe = 0; probe < kDedupSlots; ++probe) {
+        if (g_dedup_gen[slot] != g_dedup_cur) return slot;
+        const Candidate& c = list[g_dedup[slot] - 1];
+        if (c.len == len && Frame::equal(c.text, c.len, text, len))
+            return kNoSlot;
+        slot = (slot + 1) & (kDedupSlots - 1);
+    }
+    return kNoSlot;
+}
+
 void reset_direct_hash() {
     for (uint32_t i = 0; i < kDirectHash; ++i) g_direct_hash[i] = 0;
 }
@@ -1257,16 +1289,6 @@ uint32_t direct_entry_score(const Candidate& candidate) {
     return 0;
 }
 
-bool has_text(const Candidate* list, uint32_t count, const char* text,
-              uint32_t len) {
-    for (uint32_t i = 0; i < count; ++i) {
-        if (list[i].len == len &&
-            Frame::equal(list[i].text, list[i].len, text, len))
-            return true;
-    }
-    return false;
-}
-
 uint32_t read_corrected(const Frame& frame, char* out, uint32_t cap) {
     WorkspaceKey key = full_key(kParseId, "corrected");
     const char* text = nullptr;
@@ -1278,10 +1300,29 @@ uint32_t read_corrected(const Frame& frame, char* out, uint32_t cap) {
     return len;
 }
 
+/* Top candidate score for the current lattice, without materialising the
+ * list. The correction loop only needs best / non-empty to compare readings;
+ * building the full list for every correction was wasted work. */
+void best_only(Built* out) {
+    out->count = g_beam_count[g_input_len] + g_direct_count;
+    uint32_t best = 0;
+    if (g_beam_count[g_input_len] > 0) {
+        int64_t s = static_cast<int64_t>(g_beam[g_input_len][0].score) + kScoreBase;
+        best = s < 0 ? 0 : static_cast<uint32_t>(s);
+    }
+    if (g_direct_count > 0) {
+        int64_t s = static_cast<int64_t>(g_direct[0].score) + kScoreBase;
+        uint32_t u = s < 0 ? 0 : static_cast<uint32_t>(s);
+        if (u > best) best = u;
+    }
+    out->best = best;
+}
+
 /* Collects candidates from the current g_input beam. */
 void build_candidates(Built* out, bool allow_raw) {
     out->count = 0;
     out->best = 0;
+    reset_dedup();
     const bool pure = all_syllables(g_input, g_input_len);
     const bool offer_raw = allow_raw && g_english_passthrough &&
                            (!pure || g_beam_count[g_input_len] == 0);
@@ -1292,14 +1333,21 @@ void build_candidates(Built* out, bool allow_raw) {
     for (uint32_t i = 0; i < g_beam_count[g_input_len] && out->count < limit;
          ++i) {
         const Path& path = g_beam[g_input_len][i];
+        const uint32_t slot =
+            dedup_slot(out->list, out->count, path.text, path.len);
+        if (slot == kNoSlot) continue;
         int64_t score = static_cast<int64_t>(path.score) + kScoreBase;
         if (score < 0) score = 0;
-        Candidate& candidate = out->list[out->count++];
+        const uint32_t at = out->count;
+        Candidate& candidate = out->list[at];
         for (uint32_t k = 0; k < path.len; ++k) candidate.text[k] = path.text[k];
         candidate.len = path.len;
         candidate.score = static_cast<uint32_t>(score);
         candidate.source = path.words > 1 ? "compose" : "dict";
         candidate.words = path.words;
+        out->count = at + 1;
+        g_dedup[slot] = at + 1;
+        g_dedup_gen[slot] = g_dedup_cur;
         if (candidate.score > out->best) out->best = candidate.score;
     }
     /* The beam only keeps its best kBeam paths. Everything the beam dropped
@@ -1308,17 +1356,22 @@ void build_candidates(Built* out, bool allow_raw) {
     for (uint32_t i = 0; i < g_direct_count && out->count < limit; ++i) {
         const Entry& entry = *g_direct[i].entry;
         if (entry.text_len >= kPathBytes) continue;
-        if (has_text(out->list, out->count, entry.text, entry.text_len))
-            continue;
+        const uint32_t slot =
+            dedup_slot(out->list, out->count, entry.text, entry.text_len);
+        if (slot == kNoSlot) continue;
         int64_t score = static_cast<int64_t>(g_direct[i].score) + kScoreBase;
         if (score < 0) score = 0;
-        Candidate& candidate = out->list[out->count++];
+        const uint32_t at = out->count;
+        Candidate& candidate = out->list[at];
         for (uint32_t k = 0; k < entry.text_len; ++k)
             candidate.text[k] = entry.text[k];
         candidate.len = entry.text_len;
         candidate.score = static_cast<uint32_t>(score);
         candidate.source = "dict";
         candidate.words = 1;
+        out->count = at + 1;
+        g_dedup[slot] = at + 1;
+        g_dedup_gen[slot] = g_dedup_cur;
     }
     for (uint32_t i = 1; i < out->count; ++i) {
         if (out->list[i].words > 1) {
@@ -1499,7 +1552,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t best_corr_len = 0;
     int64_t best_corr_score = 0;
     bool have_corr = false;
-    for (uint32_t ci = 0; ci < correction_count; ++ci) {
+    for (uint32_t ci = 0; !strong_literal_word && ci < correction_count; ++ci) {
         uint32_t cand_len = 0;
         while (corrections[ci][cand_len]) ++cand_len;
         if (cand_len == 0) continue;
@@ -1512,7 +1565,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         for (uint32_t i = 0; i < cand_len; ++i) append_letter(corrections[ci][i]);
         if (g_input_len == 0) continue;
         compose();
-        build_candidates(&fixed, false);
+        best_only(&fixed);
         if (fixed.count == 0) continue;
         int64_t score = fixed.best;
         if (weak_literal_word && literal_len > cand_len)
