@@ -1,0 +1,6 @@
+name: smart-url-query-syntax-half
+context: { surrounding_before: "https://example.com/path?q=1" }
+event: { type: text, text: "&" }
+expect:
+  handled: false
+  commands: []

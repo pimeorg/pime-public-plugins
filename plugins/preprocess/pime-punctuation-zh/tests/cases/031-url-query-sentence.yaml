@@ -1,0 +1,7 @@
+name: smart-url-query-sentence-full
+context: { surrounding_before: "访问example.com?q=1" }
+event: { type: text, text: "," }
+expect:
+  handled: true
+  commands:
+    - { type: commit, text: "，" }

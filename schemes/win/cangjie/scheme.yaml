@@ -7,7 +7,7 @@ version: 1.0.0
 chain: cangjie.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.3.1 }
-  - { id: pime-punctuation-zh, version: 2.0.0 }
+  - { id: pime-punctuation-zh, version: 2.1.0 }
   - { id: pime-cangjie-parse, version: 1.0.1 }
   - { id: pime-cangjie-translate, version: 1.0.0 }
   - { id: pime-rank-default, version: 1.0.0 }

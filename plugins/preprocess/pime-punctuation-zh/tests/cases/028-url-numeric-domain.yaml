@@ -1,0 +1,6 @@
+name: smart-url-numeric-domain-half
+context: { surrounding_before: "163", surrounding_after: ".com" }
+event: { type: text, text: "." }
+expect:
+  handled: false
+  commands: []

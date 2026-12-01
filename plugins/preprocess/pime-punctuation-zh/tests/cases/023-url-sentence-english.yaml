@@ -1,0 +1,6 @@
+name: smart-url-sentence-english-half
+context: { surrounding_before: "See https://example.com" }
+event: { type: text, text: "," }
+expect:
+  handled: false
+  commands: []

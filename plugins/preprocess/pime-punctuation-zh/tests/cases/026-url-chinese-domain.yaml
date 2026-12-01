@@ -1,0 +1,6 @@
+name: smart-url-chinese-domain-half
+context: { surrounding_before: "百度", surrounding_after: ".com" }
+event: { type: text, text: "." }
+expect:
+  handled: false
+  commands: []

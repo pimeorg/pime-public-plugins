@@ -1,0 +1,6 @@
+name: smart-url-inside-half
+context: { surrounding_before: "https://exam", surrounding_after: "ple.com" }
+event: { type: text, text: "," }
+expect:
+  handled: false
+  commands: []

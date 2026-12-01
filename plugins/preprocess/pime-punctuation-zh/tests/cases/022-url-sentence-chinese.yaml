@@ -1,0 +1,7 @@
+name: smart-url-sentence-chinese-full
+context: { surrounding_before: "访问https://example.com" }
+event: { type: text, text: "," }
+expect:
+  handled: true
+  commands:
+    - { type: commit, text: "，" }

@@ -1,0 +1,6 @@
+name: smart-url-domain-dot-half
+context: { surrounding_before: "example", surrounding_after: "com" }
+event: { type: text, text: "." }
+expect:
+  handled: false
+  commands: []

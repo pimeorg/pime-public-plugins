@@ -192,9 +192,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
     auto full_width = [&]() -> bool {
         if (g_mode == kFull) return true;
-        return !punct::is_ascii_format(input, before, before_len, after,
-                                       after_len) &&
-               punct::prefers_full_width(before, before_len, after, after_len);
+        const punct::Mark decision =
+            punct::decide(input, before, before_len, after, after_len);
+        if (decision != punct::kContext) return decision == punct::kFull;
+        return punct::prefers_full_width(before, before_len, after, after_len);
     };
 
     if (input == '"' || input == '\'') {
