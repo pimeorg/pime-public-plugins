@@ -9,7 +9,7 @@ chain: pinyin.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.3.1 }
   - { id: pime-punctuation-zh, version: 2.1.0 }
-  - { id: pime-pinyin-parse, version: 1.3.1 }
+  - { id: pime-pinyin-parse, version: 1.4.0 }
   - { id: pime-shape-parse, version: 1.0.0 }
   - { id: pime-pinyin-translate, version: 1.6.0 }
   - { id: pime-pinyin-rank, version: 1.4.3 }

@@ -1,0 +1,10 @@
+name: insert-letter-at-caret
+event: { type: key, keycode: 88, modifiers: 0, action: 0, text: x }
+state: { buf: nihao, cur: 3 }
+expect:
+  handled: true
+  state: { buf: nihxao, cur: 4 }
+  workspace:
+    - { k: raw, v: nihxao }
+  commands:
+    - { type: set_composition, text: nihxao, cursor: 4 }

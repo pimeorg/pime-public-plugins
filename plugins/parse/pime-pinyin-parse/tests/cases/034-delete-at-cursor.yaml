@@ -1,0 +1,12 @@
+name: delete-removes-at-caret
+event: { type: key, keycode: 46, modifiers: 0, action: 0 }
+workspace:
+  plugin/pime-keymap-default/action: delete
+state: { buf: nihao, cur: 2 }
+expect:
+  handled: true
+  state: { buf: niao, cur: 2 }
+  workspace:
+    - { k: raw, v: niao }
+  commands:
+    - { type: set_composition, text: niao, cursor: 2 }

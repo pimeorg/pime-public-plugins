@@ -9,7 +9,9 @@
 | `key` / `text`，`event.text` 为字母 | 追加到内部缓冲，重新切分并纠错 |
 | `text` 且无 state（一次传入整串） | 以 `event.text` 作为当前组合串 |
 | `text` 带 `event.neighbour` | 触点邻键纠正的候选字母 |
-| `key`，workspace 有 `action=backspace` | 删除缓冲最后一个字节 |
+| `key`，workspace 有 `action=backspace` | 删除光标前一个字节 |
+| `key`，workspace 有 `action=delete` | 删除光标处的字节 |
+| `key`，workspace 有 `action=left` / `right` | 光标在缓冲内左/右移动一字节 |
 | `key`，workspace 有 `action=escape` | 清空缓冲 |
 | 双拼链：`plugin/pime-shuangpin-standard/consumed=true` | 读取 `syllable` 追加完整音节，忽略原始按键文本 |
 
@@ -87,8 +89,9 @@
 
 ## 输出
 
-缓冲非空时发 `set_composition`（`cursor` 为字节偏移，`segments` 与音节一一对应）；
-清空时发 `hide_candidates`。状态保存原串，下一次按键继续在用户实际输入上追加。
+缓冲非空时发 `set_composition`（`cursor` 为插入光标的字节偏移，`segments` 与音节
+一一对应）；清空时发 `hide_candidates`。状态保存原串和光标，下一次按键在光标处
+插入/删除（`buf` 为空时 `cur`=0）。
 
 ## Settings
 

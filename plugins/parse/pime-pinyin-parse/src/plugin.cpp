@@ -1,7 +1,9 @@
 /*
  * pime-pinyin-parse: full-pinyin segmentation with typo correction.
  *
- * State: { buf: text } — the letters typed so far, max 96 bytes.
+ * State: { buf: text, cur: uint } — the letters typed so far (max 96 bytes)
+ * and the caret offset inside them. The caret is moved with left/right and
+ * letters/backspace edit at it, so the preedit is an ordinary editable field.
  * Workspace out:
  *   raw        corrected letter stream consumed by translate
  *   input      original letter stream (what the user typed)
@@ -680,7 +682,18 @@ uint32_t load_buffer(const Frame& frame, char* buffer) {
     return len;
 }
 
-bool append(char* buffer, uint32_t* len, const char* text, uint32_t text_len) {
+/* Caret offset carried between keys. A session without one (first key, or an
+ * older state) puts it at the end, which keeps the append-only behaviour. */
+uint32_t load_cursor(const Frame& frame, uint32_t len) {
+    MapView state = MapView::of(frame.root.get("state"));
+    uint64_t value = 0;
+    if (state.valid && state.uint("cur", &value) && value <= len)
+        return static_cast<uint32_t>(value);
+    return len;
+}
+
+bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
+            uint32_t text_len) {
     bool changed = false;
     for (uint32_t i = 0; i < text_len && *len < kMaxBuffer; ++i) {
         char c = text[i];
@@ -695,11 +708,28 @@ bool append(char* buffer, uint32_t* len, const char* text, uint32_t text_len) {
                               c == '(' || c == ')' || c == '%' || c == '^' ||
                               c == '.' || c == '='));
         if (letter || v_body) {
-            buffer[(*len)++] = c;
+            /* Insert at the caret, shifting the tail right, so typing in the
+             * middle of the preedit edits where the caret blinks. */
+            uint32_t at = *cursor <= *len ? *cursor : *len;
+            for (uint32_t j = *len; j > at; --j) buffer[j] = buffer[j - 1];
+            buffer[at] = c;
+            ++(*len);
+            *cursor = at + 1;
             changed = true;
         }
     }
     return changed;
+}
+
+/* Deletes the byte before the caret (backspace) or at it (delete). */
+bool erase_at(char* buffer, uint32_t* len, uint32_t* cursor, bool before) {
+    const uint32_t at = before ? (*cursor == 0 ? 0 : *cursor - 1) : *cursor;
+    if (*cursor == 0 && before) return false;
+    if (at >= *len) return false;
+    for (uint32_t j = at; j + 1 < *len; ++j) buffer[j] = buffer[j + 1];
+    --(*len);
+    if (*cursor > at) --(*cursor);
+    return true;
 }
 
 bool text_is(const char* text, uint32_t len, const char* expected) {
@@ -718,9 +748,10 @@ void mark_type_name(uint8_t type, const char** name) {
 }
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
-                    const char* buffer, uint32_t len, const char* original,
-                    uint32_t original_len, const Correction* correction,
-                    bool handled, bool commit_phase) {
+                    const char* buffer, uint32_t len, uint32_t cursor,
+                    const char* original, uint32_t original_len,
+                    const Correction* correction, bool handled,
+                    bool commit_phase) {
     Segment segments[kMaxSegments];
     bool complete = false;
     uint32_t segment_count =
@@ -744,13 +775,15 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     Writer w(out, cap);
     w.map(4);
     w.key("state");
-    w.map(1);
+    w.map(2);
     w.key("buf");
     /* State keeps exactly what was typed, not the corrected spelling, so the
      * next key is appended to the original and backspace stays predictable.
      * On a commit the composition is gone; workspace still carries the raw
      * text so translate and format can resolve the selection. */
     w.text(original, commit_phase ? 0 : original_len);
+    w.key("cur");
+    w.u64(commit_phase ? 0 : cursor);
 
     w.key("workspace");
     w.map(8);
@@ -831,7 +864,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.key("text");
         w.text(buffer, len);
         w.key("cursor");
-        w.u64(len);
+        w.u64(cursor);
         w.key("segments");
         w.array(segment_count);
         for (uint32_t i = 0; i < segment_count; ++i) {
@@ -883,6 +916,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     char buffer[kMaxBuffer];
     uint32_t len = load_buffer(frame, buffer);
+    uint32_t cursor = load_cursor(frame, len);
     bool handled = false;
 
     const char* type = nullptr;
@@ -896,8 +930,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     /* `reset` cancels the composition: drop the buffer and tell the host to
      * finish the preedit and close the candidate bar. */
     if (has_type && text_is(type, type_len, "reset"))
-        return respond(out, cap, out_len, buffer, 0, buffer, 0, nullptr, true,
-                       false);
+        return respond(out, cap, out_len, buffer, 0, 0, buffer, 0, nullptr,
+                       true, false);
 
     const char* action = nullptr;
     uint32_t action_len = 0;
@@ -913,12 +947,22 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         commit_phase = true;
     } else if (is_key || is_text) {
         if (text_is(action, action_len, "backspace")) {
-            if (len > 0) {
-                --len;
+            if (erase_at(buffer, &len, &cursor, true)) handled = true;
+        } else if (text_is(action, action_len, "delete")) {
+            if (erase_at(buffer, &len, &cursor, false)) handled = true;
+        } else if (text_is(action, action_len, "left")) {
+            if (cursor > 0) {
+                --cursor;
+                handled = true;
+            }
+        } else if (text_is(action, action_len, "right")) {
+            if (cursor < len) {
+                ++cursor;
                 handled = true;
             }
         } else if (text_is(action, action_len, "escape")) {
             len = 0;
+            cursor = 0;
             handled = true;
         } else if (text_is(action, action_len, "space") ||
                    text_is(action, action_len, "enter")) {
@@ -930,12 +974,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             if (span_text(
                     frame.workspace_value("plugin/pime-shuangpin-standard/syllable"),
                     &syllable, &syllable_len))
-                append(buffer, &len, syllable, syllable_len);
+                append(buffer, &len, &cursor, syllable, syllable_len);
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
             if (frame.event_text(&text, &text_len))
-                handled = append(buffer, &len, text, text_len);
+                handled = append(buffer, &len, &cursor, text, text_len);
         }
     }
 
@@ -981,6 +1025,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 for (uint32_t i = 0; i < incoming_len; ++i)
                     b.append(lower_ascii(incoming[i]));
                 len = b.len;
+                cursor = len;
             }
         }
     }
@@ -993,7 +1038,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     (void)display;
     (void)display_len;
-    return respond(out, cap, out_len, buffer, len, buffer, len,
+    return respond(out, cap, out_len, buffer, len, cursor, buffer, len,
                    correction.valid ? &correction : nullptr, handled,
                    commit_phase);
 }
@@ -1006,8 +1051,8 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
     char buffer[kMaxBuffer];
     const uint32_t len = load_buffer(frame, buffer);
-    return respond(out, cap, out_len, buffer, len, buffer, len, nullptr, false,
-                   false);
+    return respond(out, cap, out_len, buffer, len, load_cursor(frame, len),
+                   buffer, len, nullptr, false, false);
 }
 
 PIME_EXPORT void pime_shutdown(void) {
