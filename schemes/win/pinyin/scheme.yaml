@@ -11,8 +11,8 @@ plugins:
   - { id: pime-punctuation-zh, version: 2.1.0 }
   - { id: pime-pinyin-parse, version: 1.4.0 }
   - { id: pime-shape-parse, version: 1.0.0 }
-  - { id: pime-pinyin-translate, version: 1.6.0 }
-  - { id: pime-pinyin-rank, version: 1.4.3 }
+  - { id: pime-pinyin-translate, version: 1.6.1 }
+  - { id: pime-pinyin-rank, version: 1.4.4 }
   - { id: pime-special-candidates, version: 1.0.0 }
   - { id: pime-shortcuts, version: 1.0.1 }
   - { id: pime-hans-hant, version: 1.0.0 }
@@ -20,7 +20,7 @@ plugins:
   - { id: pime-english-translate, version: 1.0.6 }
   - { id: pime-emoji-suggest, version: 1.0.0 }
   - { id: pime-clip-code, version: 1.0.0 }
-  - { id: pime-candidates-format, version: 1.5.2 }
+  - { id: pime-candidates-format, version: 1.5.3 }
   - { id: pime-learn-user-dict, version: 1.1.0 }
   - { id: pime-predict-context, version: 1.2.1 }
   - { id: pime-app-mode, version: 1.0.1 }

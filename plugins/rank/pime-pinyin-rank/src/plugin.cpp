@@ -36,7 +36,7 @@ constexpr uint32_t kScratchBytes = 16384;
 /* "全部" may hand this plugin a few hundred candidates; the translate plugin
  * produces up to 200, so keep the same technical ceiling here instead of
  * cutting the tail back to 32. */
-constexpr uint32_t kMaxCandidates = 640;
+constexpr uint32_t kMaxCandidates = 4096;
 constexpr uint32_t kMaxRaw = 64;
 constexpr uint32_t kMaxKey = 128;
 constexpr uint64_t kUndoWindowMs = 5000;
@@ -55,7 +55,7 @@ uint32_t g_cohesion_boost = 1500;
 uint32_t g_learn_boost = 20000;
 uint32_t g_recent_boost = 4000;
 uint32_t g_profile_boost = 3000;
-uint32_t g_max_candidates = 640;
+uint32_t g_max_candidates = 4096;
 uint32_t g_profile = 0; /* 0 general, 1 chat, 2 code, 3 formal */
 uint32_t g_page_size = 5;
 uint32_t g_user_boost = 8000;
@@ -844,7 +844,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_learn_boost = 20000;
     g_recent_boost = 4000;
     g_profile_boost = 3000;
-    g_max_candidates = 640;
+    g_max_candidates = 4096;
     g_profile = 0;
     g_page_size = 5;
     g_user_boost = 8000;
@@ -1019,7 +1019,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_learn_boost = 20000;
     g_recent_boost = 4000;
     g_profile_boost = 3000;
-    g_max_candidates = 640;
+    g_max_candidates = 4096;
     g_profile = 0;
     g_page_size = 5;
     g_user_boost = 8000;

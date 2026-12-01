@@ -24,7 +24,7 @@ namespace {
 constexpr uint32_t kScratchBytes = 16384;
 /* The host may ask for every candidate at once ("全部"); the page size it
  * passes in context is clamped here. */
-constexpr uint32_t kMaxShown = 640;
+constexpr uint32_t kMaxShown = 4096;
 
 /* Paging keys that also carry text: in a v-mode expression they are
  * operators, not paging. */

@@ -50,8 +50,8 @@ constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
  * only keeps its best kBeam paths, so full-input dictionary matches are also
  * recorded separately; this is the ceiling for that list (and for the
  * translated output), not a display preference. */
-constexpr uint32_t kMaxCandidates = 640;
-constexpr uint32_t kMaxDirect = 640;
+constexpr uint32_t kMaxCandidates = 4096;
+constexpr uint32_t kMaxDirect = 4096;
 constexpr uint32_t kBeam = 16;
 constexpr uint32_t kEdgesPerSpan = 24;
 constexpr uint32_t kPathBytes = 96;
@@ -87,7 +87,7 @@ uint32_t g_full_body = 0;
 bool g_full_loaded = false;
 bool g_fuzzy = true;
 bool g_english_passthrough = true;
-uint32_t g_max_candidates = 640;
+uint32_t g_max_candidates = 4096;
 /* Host context override for this call only. The folded candidate strip only
  * needs a screenful; asking the whole chain for 640 candidates on every key
  * was most of the typing cost. Unset (0) keeps the configured limit. */
@@ -1373,7 +1373,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_mixed_uppercase = true;
     g_fuzzy = true;
     g_english_passthrough = true;
-    g_max_candidates = 640;
+    g_max_candidates = 4096;
     g_collocation_weight = 500;
     g_collocation_count = 0;
     g_collocations_loaded = false;

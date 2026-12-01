@@ -11,4 +11,4 @@ plugins:
   - { id: pime-wubi-parse, version: 1.1.1 }
   - { id: pime-wubi-translate, version: 1.1.0 }
   - { id: pime-rank-default, version: 1.0.0 }
-  - { id: pime-candidates-format, version: 1.5.2 }
+  - { id: pime-candidates-format, version: 1.5.3 }
