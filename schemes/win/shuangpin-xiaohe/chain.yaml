@@ -13,10 +13,10 @@ plugins:
       settings: { scheme: xiaohe } }
   - { id: pime-pinyin-parse, after: pime-shuangpin-standard, role: parse }
   - { id: pime-shape-parse, after: pime-pinyin-parse, role: parse }
-  - { id: pime-pinyin-translate, after: pime-shape-parse, role: translate,
-      settings: { max_candidates: 64 } }
+  # 不设 max_candidates：让 translate/rank 用插件默认上限（640）。
+  - { id: pime-pinyin-translate, after: pime-shape-parse, role: translate }
   - { id: pime-pinyin-rank, after: pime-pinyin-translate, role: rank,
-      settings: { page_size: 6, max_candidates: 64, decay_days: 0 } }
+      settings: { page_size: 6, decay_days: 0 } }
   - { id: pime-special-candidates, after: pime-pinyin-rank, role: translate }
   - { id: pime-shortcuts, after: pime-special-candidates, role: translate }
   - { id: pime-hans-hant, after: pime-shortcuts, role: translate }
