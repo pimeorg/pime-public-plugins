@@ -1,0 +1,18 @@
+name: injected-user-word-keeps-base-score
+steps:
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: lin
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 霖, score: 498000, source: dict, words: 1 }
+  - event: { type: text, text: lin }
+    workspace:
+      plugin/pime-pinyin-parse/raw: lin
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 零, score: 510000, source: dict, words: 1 }
+        - { text: 理论, score: 500000, source: dict, words: 1 }
+# 小批量里没有“霖”时，用学到的 base 498000 注入，而不是从 0 分起步；这样翻页
+# 前后“霖”都排在“零”后面，不会凭空掉到最后再突然出现。
+    expect:
+      workspace:
+        - { k: candidates, v: [{ text: 霖, comment: 常用 }, { text: 零 }] }

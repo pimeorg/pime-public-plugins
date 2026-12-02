@@ -85,6 +85,10 @@ struct Candidate {
     const char* text;
     uint32_t len;
     uint32_t score;
+    /* Translate score before any boost; user words are injected with the base
+     * they were learned at so a small prefetch batch ranks them the same as
+     * the full batch does. */
+    uint32_t base_score;
     const char* source;
     uint32_t source_len;
     uint32_t words;
@@ -130,6 +134,7 @@ uint32_t read_candidates(const Frame& frame, Candidate* out) {
         item.uint("words", &words);
         candidate.words = static_cast<uint32_t>(words);
         candidate.score = static_cast<uint32_t>(score);
+        candidate.base_score = candidate.score;
         candidate.comment = nullptr;
         out[count++] = candidate;
     }
@@ -258,6 +263,11 @@ const char* const* profile_terms() {
     }
 }
 
+bool comment_is(const char* comment, const char* expected) {
+    return comment && Frame::equal(comment, cstr_len(comment), expected,
+                                   cstr_len(expected));
+}
+
 /* Learned choice: entries under "pick/<raw>" whose key starts with the current
  * raw. An exact key is the strongest signal; a longer stored reading only
  * means the user typed a prefix of something they chose before. */
@@ -276,7 +286,8 @@ void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
             if (!Frame::equal(list[i].text, list[i].len, value, value_len))
                 continue;
             list[i].score += boost;
-            if (!list[i].comment) list[i].comment = "常用";
+            if (!list[i].comment || comment_is(list[i].comment, "自造"))
+                list[i].comment = "常用";
         }
         return true;
     });
@@ -453,7 +464,7 @@ uint32_t today() {
 }
 
 void parse_counter(const char* value, uint32_t len, uint32_t* count,
-                   uint32_t* day) {
+                   uint32_t* day, uint32_t* base = nullptr) {
     uint64_t c = 0;
     uint32_t i = 0;
     while (i < len && ascii_digit(value[i])) {
@@ -468,8 +479,17 @@ void parse_counter(const char* value, uint32_t len, uint32_t* count,
             ++i;
         }
     }
+    uint64_t b = 0;
+    if (i < len && value[i] == ':') {
+        ++i;
+        while (i < len && ascii_digit(value[i])) {
+            b = b * 10 + static_cast<uint64_t>(value[i] - '0');
+            ++i;
+        }
+    }
     *count = c > 1000000 ? 1000000 : static_cast<uint32_t>(c);
     *day = static_cast<uint32_t>(d);
+    if (base) *base = b > 1000000 ? 1000000 : static_cast<uint32_t>(b);
 }
 
 uint32_t decayed(uint32_t count, uint32_t day) {
@@ -507,31 +527,62 @@ void decrement_counter(const char* key, uint32_t key_len) {
         return;
     uint32_t count = 0;
     uint32_t day = 0;
-    parse_counter(value, value_len, &count, &day);
+    uint32_t base = 0;
+    parse_counter(value, value_len, &count, &day, &base);
     count = decayed(count, day);
     if (count > 0) --count;
     char out[32];
     uint32_t n = format_uint(count, out, sizeof(out));
     out[n++] = ':';
     n += format_uint(today(), out + n, sizeof(out) - n);
+    out[n++] = ':';
+    n += format_uint(base, out + n, sizeof(out) - n);
     store_set(key, key_len, out, n);
 }
 
-void bump_counter(const char* key, uint32_t key_len, uint32_t add) {
+void bump_counter(const char* key, uint32_t key_len, uint32_t add,
+                  uint32_t base) {
     char value[32];
     uint32_t value_len = 0;
     bool found = false;
     uint32_t count = 0;
     uint32_t day = 0;
+    uint32_t old_base = 0;
     if (store_get(key, key_len, value, sizeof(value), &value_len, &found) &&
         found)
-        parse_counter(value, value_len, &count, &day);
+        parse_counter(value, value_len, &count, &day, &old_base);
+    if (base == 0) base = old_base;
     count = (found ? decayed(count, day) : 0) + add;
     if (count > 1000000) count = 1000000;
     char out[32];
     uint32_t n = format_uint(count, out, sizeof(out));
     out[n++] = ':';
     n += format_uint(today(), out + n, sizeof(out) - n);
+    out[n++] = ':';
+    n += format_uint(base, out + n, sizeof(out) - n);
+    store_set(key, key_len, out, n);
+}
+
+/* Backfills the base for entries learned before the value carried one, so a
+ * later small batch injects them with the same score as the full batch. */
+void set_counter_base(const char* key, uint32_t key_len, uint32_t base) {
+    char value[32];
+    uint32_t value_len = 0;
+    bool found = false;
+    if (!store_get(key, key_len, value, sizeof(value), &value_len, &found) ||
+        !found)
+        return;
+    uint32_t count = 0;
+    uint32_t day = 0;
+    uint32_t old_base = 0;
+    parse_counter(value, value_len, &count, &day, &old_base);
+    if (old_base == base) return;
+    char out[32];
+    uint32_t n = format_uint(count, out, sizeof(out));
+    out[n++] = ':';
+    n += format_uint(day, out + n, sizeof(out) - n);
+    out[n++] = ':';
+    n += format_uint(base, out + n, sizeof(out) - n);
     store_set(key, key_len, out, n);
 }
 
@@ -552,16 +603,16 @@ bool ascii_letters(const char* text, uint32_t len) {
 /* Records a commit: the (raw -> text) pair, plus the continuous word made of
  * consecutive single-character commits. */
 void user_learn(const char* raw, uint32_t raw_len, const char* text,
-                uint32_t text_len, LastPick* state) {
+                uint32_t text_len, uint32_t base_score, LastPick* state) {
     if (text_len == 0 || text_len >= kMaxKey - 3) return;
     char key[kMaxKey];
     uint32_t key_len = 0;
     make_key("wf/", text, text_len, key, &key_len);
-    bump_counter(key, key_len, 1);
+    bump_counter(key, key_len, 1, 0);
 
     if (raw_len == 0 || raw_len >= kMaxRaw) return;
     key_len = make_pair_key("usr/", raw, raw_len, text, text_len, key);
-    bump_counter(key, key_len, 1);
+    bump_counter(key, key_len, 1, base_score);
 
     if (single_han(text, text_len) && ascii_letters(raw, raw_len) &&
         state->chain_len + text_len < kMaxKey &&
@@ -576,7 +627,7 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
             key_len = make_pair_key("usr/", state->chain_raw,
                                     state->chain_raw_len, state->chain,
                                     state->chain_len, key);
-            bump_counter(key, key_len, 1);
+            bump_counter(key, key_len, 1, 0);
         }
     } else {
         state->chain_len = 0;
@@ -595,6 +646,10 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
         make_pair_key("usr/", raw, raw_len, nullptr, 0, prefix);
     if (prefix_len + 1 >= kMaxKey) return 0;
     prefix[prefix_len++] = '\x1f';
+    uint32_t top_base = 0;
+    for (uint32_t i = 0; i < *count; ++i) {
+        if (list[i].base_score > top_base) top_base = list[i].base_score;
+    }
     uint32_t injected = 0;
     uint32_t hits = 0;
     store_scan(prefix, prefix_len, kMaxCandidates,
@@ -606,7 +661,8 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    if (word_len >= kMaxKey) return true;
                    uint32_t c = 0;
                    uint32_t d = 0;
-                   parse_counter(value, value_len, &c, &d);
+                   uint32_t base = 0;
+                   parse_counter(value, value_len, &c, &d, &base);
                    c = decayed(c, d);
                    if (c == 0) return true;
                    const uint32_t boost = g_user_boost + c * 500;
@@ -616,6 +672,8 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                                          word_len))
                            continue;
                        list[i].score += boost;
+                       if (base == 0)
+                           set_counter_base(key, key_len, list[i].base_score);
                        if (!list[i].comment) list[i].comment = "自造";
                        ++hits;
                        return true;
@@ -623,10 +681,12 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    if (*count >= max || injected >= kMaxCandidates) return false;
                    char* slot = g_user_texts[injected];
                    for (uint32_t i = 0; i < word_len; ++i) slot[i] = word[i];
+                   const uint32_t use_base = base ? base : top_base;
                    Candidate& candidate = list[(*count)++];
                    candidate.text = slot;
                    candidate.len = word_len;
-                   candidate.score = boost;
+                   candidate.score = use_base + boost;
+                   candidate.base_score = use_base;
                    candidate.source = "user";
                    candidate.source_len = 4;
                    candidate.words = 1;
@@ -1062,10 +1122,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     /* Rank first, learn second (the index addresses the list displayed by the
      * previous call, so the order must survive until learning runs). */
-    apply_base_boosts(candidates, count);
-    apply_learning(raw, raw_len, candidates, count);
+    /* Inject user words first so the boosts below (learning, base, hotwords,
+     * recency, word frequency) treat an injected word exactly like the same
+     * word when it is present in a larger candidate batch. */
     const uint32_t learned = apply_user_words(raw, raw_len, candidates, &count,
                                               g_max_candidates);
+    apply_learning(raw, raw_len, candidates, count);
+    apply_base_boosts(candidates, count);
     const uint32_t hotword_hits = apply_hotwords(candidates, count);
     apply_recency(candidates, count, now);
     apply_word_frequency(candidates, count);
@@ -1076,7 +1139,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (commit && index < count) {
         learn_selection(candidates, count, index, raw, raw_len, now, &pick);
         user_learn(raw, raw_len, candidates[index].text, candidates[index].len,
-                   &pick);
+                   candidates[index].base_score, &pick);
         pick.page = 0;
     }
     return respond(out, cap, out_len, candidates, count, &pick, learned,

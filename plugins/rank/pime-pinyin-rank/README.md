@@ -14,7 +14,8 @@
      音节首字母额外写一条 `pick/<initials>`（`tijiao` → `tj`），让简拼也能
      优先这个已学会的词。
    - **用户词典**：扫描 `usr/<raw>\x1f*`，把学过的词（含连续造词）注入候选或
-     加权，`user_boost + count*500`；注释“自造”。
+     加权，`user_boost + count*500`；注释“自造”。注入时沿用学习时的 base 分
+     （见下表），所以小批量预取和翻页后的全量排序一致。
    - **全局词频**：读取 `wf/<text>`，与拼写无关地给同文本候选加
      `word_boost + count*1000`；注释“常用”。换一种拼音输入同一个词时也生效，
      补足 `pick/<raw>` 只认原拼写的局限；`word_boost` 默认值足以让第一次选择
@@ -42,7 +43,7 @@
 | `pick/<raw>` | 被选文本 |
 | `pick/<initials>` | 全拼选词时按音节首字母写的简拼键（至少两个音节时才写） |
 | `last/<text>` | 选择时的墙上毫秒 |
-| `usr/<raw>\x1f<text>` | `<count>:<day>`，按 `decay_days` 折半 |
+| `usr/<raw>\x1f<text>` | `<count>:<day>:<base>`，按 `decay_days` 折半；`base` 是学习时的候选基础分 |
 | `wf/<text>` | `<count>:<day>`，与拼写无关的全局词频，同样按 `decay_days` 折半 |
 
 连续造词：连续提交两个及以上单字（码串为纯字母）时，把拼接词按拼接码串写入
