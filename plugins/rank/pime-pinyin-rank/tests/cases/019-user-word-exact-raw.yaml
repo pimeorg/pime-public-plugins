@@ -1,0 +1,17 @@
+name: user-word-does-not-leak-to-shorter-raw
+steps:
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: ling
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 零, score: 500000, source: dict, words: 1 }
+  - event: { type: text, text: lin }
+    workspace:
+      plugin/pime-pinyin-parse/raw: lin
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 林, score: 500000, source: dict, words: 1 }
+        - { text: 临, score: 499000, source: dict, words: 1 }
+# 在 ling 下学到的“零”不能因为 lin 是它的前缀就被召回；learned 必须为 0。
+    expect:
+      workspace:
+        - { k: learned, v: 0 }

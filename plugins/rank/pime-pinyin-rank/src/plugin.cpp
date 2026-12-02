@@ -584,21 +584,25 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
     }
 }
 
-/* Injects learned words for this reading and boosts ones already present. */
+/* Injects learned words for this reading and boosts ones already present.
+ * The scan prefix ends at the key's separator so a word learned at a longer
+ * reading ("ling") is not recalled while typing its prefix ("lin"). */
 uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                           uint32_t* count, uint32_t max) {
     if (raw_len == 0) return 0;
     char prefix[kMaxKey];
-    const uint32_t prefix_len =
+    uint32_t prefix_len =
         make_pair_key("usr/", raw, raw_len, nullptr, 0, prefix);
+    if (prefix_len + 1 >= kMaxKey) return 0;
+    prefix[prefix_len++] = '\x1f';
     uint32_t injected = 0;
     uint32_t hits = 0;
     store_scan(prefix, prefix_len, kMaxCandidates,
                [&](const char* key, uint32_t key_len, const char* value,
                    uint32_t value_len) {
-                   if (key_len <= prefix_len + 1) return true;
-                   const char* word = key + prefix_len + 1;
-                   const uint32_t word_len = key_len - prefix_len - 1;
+                   if (key_len <= prefix_len) return true;
+                   const char* word = key + prefix_len;
+                   const uint32_t word_len = key_len - prefix_len;
                    if (word_len >= kMaxKey) return true;
                    uint32_t c = 0;
                    uint32_t d = 0;
