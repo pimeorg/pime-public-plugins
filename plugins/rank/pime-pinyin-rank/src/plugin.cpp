@@ -60,6 +60,7 @@ uint32_t g_profile = 0; /* 0 general, 1 chat, 2 code, 3 formal */
 uint32_t g_page_size = 5;
 uint32_t g_user_boost = 8000;
 uint32_t g_hotword_boost = 12000;
+uint32_t g_word_boost = 1000;
 uint32_t g_decay_days = 30;
 
 /* Owned text for user words injected from the KV store (candidate.text is
@@ -282,7 +283,7 @@ void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
 }
 
 void apply_recency(Candidate* list, uint32_t count, uint64_t now) {
-    if (now == 0) return;
+    if (now == 0 || g_recent_boost == 0) return;
     for (uint32_t i = 0; i < count; ++i) {
         char key[kMaxKey];
         uint32_t key_len = 0;
@@ -552,11 +553,14 @@ bool ascii_letters(const char* text, uint32_t len) {
  * consecutive single-character commits. */
 void user_learn(const char* raw, uint32_t raw_len, const char* text,
                 uint32_t text_len, LastPick* state) {
-    if (raw_len == 0 || text_len == 0 || text_len >= kMaxKey ||
-        raw_len >= kMaxRaw)
-        return;
+    if (text_len == 0 || text_len >= kMaxKey - 3) return;
     char key[kMaxKey];
-    uint32_t key_len = make_pair_key("usr/", raw, raw_len, text, text_len, key);
+    uint32_t key_len = 0;
+    make_key("wf/", text, text_len, key, &key_len);
+    bump_counter(key, key_len, 1);
+
+    if (raw_len == 0 || raw_len >= kMaxRaw) return;
+    key_len = make_pair_key("usr/", raw, raw_len, text, text_len, key);
     bump_counter(key, key_len, 1);
 
     if (single_han(text, text_len) && ascii_letters(raw, raw_len) &&
@@ -627,6 +631,35 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    ++hits;
                    return true;
                });
+    return hits;
+}
+
+/* Global word frequency: a count per committed text, independent of how it was
+ * spelled. The exact-reading pick stays stronger (learn_boost); this weaker
+ * signal carries a word the user actually uses into other readings. */
+uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
+    if (g_word_boost == 0) return 0;
+    uint32_t hits = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (list[i].len == 0 || list[i].len >= kMaxKey - 3) continue;
+        char key[kMaxKey];
+        uint32_t key_len = 0;
+        make_key("wf/", list[i].text, list[i].len, key, &key_len);
+        char value[32];
+        uint32_t value_len = 0;
+        bool found = false;
+        if (!store_get(key, key_len, value, sizeof(value), &value_len, &found) ||
+            !found)
+            continue;
+        uint32_t c = 0;
+        uint32_t d = 0;
+        parse_counter(value, value_len, &c, &d);
+        c = decayed(c, d);
+        if (c == 0) continue;
+        list[i].score += g_word_boost + c * 500;
+        if (!list[i].comment) list[i].comment = "常用";
+        ++hits;
+    }
     return hits;
 }
 
@@ -879,6 +912,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_page_size = 5;
     g_user_boost = 8000;
     g_hotword_boost = 12000;
+    g_word_boost = 1000;
     g_decay_days = 30;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
@@ -905,6 +939,8 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
         g_user_boost = static_cast<uint32_t>(value);
     if (settings.uint("hotword_boost", &value) && value <= 1000000)
         g_hotword_boost = static_cast<uint32_t>(value);
+    if (settings.uint("word_boost", &value) && value <= 1000000)
+        g_word_boost = static_cast<uint32_t>(value);
     if (settings.uint("decay_days", &value) && value <= 3650)
         g_decay_days = static_cast<uint32_t>(value);
     const char* profile = nullptr;
@@ -960,6 +996,11 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 make_pair_key("usr/", pick.raw, pick.raw_len, pick.text,
                               pick.text_len, key);
             decrement_counter(key, key_len);
+            if (pick.text_len < kMaxKey - 3) {
+                uint32_t wf_len = 0;
+                make_key("wf/", pick.text, pick.text_len, key, &wf_len);
+                decrement_counter(key, wf_len);
+            }
         }
         undo_selection(pick, now, &pick);
     }
@@ -1023,6 +1064,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                                               g_max_candidates);
     const uint32_t hotword_hits = apply_hotwords(candidates, count);
     apply_recency(candidates, count, now);
+    apply_word_frequency(candidates, count);
     apply_profile(candidates, count);
     sort_candidates(candidates, count);
     if (count > g_max_candidates) count = g_max_candidates;
@@ -1054,6 +1096,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_page_size = 5;
     g_user_boost = 8000;
     g_hotword_boost = 12000;
+    g_word_boost = 1000;
     g_decay_days = 30;
 }
 

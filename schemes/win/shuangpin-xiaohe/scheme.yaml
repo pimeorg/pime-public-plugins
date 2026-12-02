@@ -13,7 +13,7 @@ plugins:
   - { id: pime-pinyin-parse, version: 1.4.0 }
   - { id: pime-shape-parse, version: 1.0.0 }
   - { id: pime-pinyin-translate, version: 1.6.4 }
-  - { id: pime-pinyin-rank, version: 1.4.5 }
+  - { id: pime-pinyin-rank, version: 1.4.6 }
   - { id: pime-special-candidates, version: 1.0.0 }
   - { id: pime-shortcuts, version: 1.0.1 }
   - { id: pime-hans-hant, version: 1.0.0 }

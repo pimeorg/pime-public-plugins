@@ -15,6 +15,9 @@
      优先这个已学会的词。
    - **用户词典**：扫描 `usr/<raw>\x1f*`，把学过的词（含连续造词）注入候选或
      加权，`user_boost + count*500`；注释“自造”。
+   - **全局词频**：读取 `wf/<text>`，与拼写无关地给同文本候选加
+     `word_boost + count*500`；注释“常用”。换一种拼音输入同一个词时也生效，
+     补足 `pick/<raw>` 只认原拼写的局限。
    - **热词**：`hot/<text>` 有权重时加 `hotword_boost + weight`；注释“热词”。
    - **近期**：读取 `last/<text>`，7 天内使用过的候选按剩余时间线性加
      `recent_boost`；注释“最近”。
@@ -22,7 +25,8 @@
      `profile_boost`；注释“领域”。
 4. 稳定排序后截断到 `max_candidates`；`handled` 保持 `false`。
 
-注释优先级：常用 > 自造 > 热词 > 最近 > 领域。
+注释按规则顺序先到先得、不覆盖已有注释：学习“常用” > 自造 > 热词 > 最近 >
+全局词频“常用” > 领域。
 
 ## 学习与撤销
 
@@ -38,12 +42,13 @@
 | `pick/<initials>` | 全拼选词时按音节首字母写的简拼键（至少两个音节时才写） |
 | `last/<text>` | 选择时的墙上毫秒 |
 | `usr/<raw>\x1f<text>` | `<count>:<day>`，按 `decay_days` 折半 |
+| `wf/<text>` | `<count>:<day>`，与拼写无关的全局词频，同样按 `decay_days` 折半 |
 
 连续造词：连续提交两个及以上单字（码串为纯字母）时，把拼接词按拼接码串写入
 `usr/<concatenated-raw>\x1f<word>`，下次输入该码串即可召回。
 
 选词后 5 秒内按退格会删除 `pick/`（含同一次写入的简拼键）、`last/` 并回退
-`usr/` 计数（退格撤销），并清空 state。排序先于学习，保证 `index` 对应的就是
+`usr/`、`wf/` 计数（退格撤销），并清空 state。排序先于学习，保证 `index` 对应的就是
 刚才展示的那一行。
 
 当链上存在合并视图（`pime-shape-translate` / `pime-shortcuts` /
@@ -82,7 +87,8 @@
 | `learn_boost` | int | 20000 | 学习命中加分 |
 | `user_boost` | int | 8000 | 用户词典基础加分 |
 | `hotword_boost` | int | 12000 | 热词基础加分 |
-| `decay_days` | int | 30 | 用户词典衰减周期 |
+| `word_boost` | int | 1000 | 全局词频基础加分 |
+| `decay_days` | int | 30 | 用户词典与全局词频衰减周期 |
 | `recent_boost` | int | 4000 | 7 天内使用过的加分上限 |
 | `profile_boost` | int | 3000 | 领域词加分 |
 | `profile` | enum | `general` | `general` / `chat` / `code` / `formal` |
@@ -92,7 +98,7 @@
 ## 预算
 
 `sync_us: 60`；最多 32 条。每次调用一次 `pick/` + 一次 `usr/` 扫描、每条候选
-一次 `hot/` 与 `last/` 查询。
+一次 `wf/`、`hot/` 与 `last/` 查询。
 
 ## 用例
 
