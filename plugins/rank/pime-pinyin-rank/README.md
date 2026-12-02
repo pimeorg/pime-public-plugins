@@ -16,8 +16,9 @@
    - **用户词典**：扫描 `usr/<raw>\x1f*`，把学过的词（含连续造词）注入候选或
      加权，`user_boost + count*500`；注释“自造”。
    - **全局词频**：读取 `wf/<text>`，与拼写无关地给同文本候选加
-     `word_boost + count*500`；注释“常用”。换一种拼音输入同一个词时也生效，
-     补足 `pick/<raw>` 只认原拼写的局限。
+     `word_boost + count*1000`；注释“常用”。换一种拼音输入同一个词时也生效，
+     补足 `pick/<raw>` 只认原拼写的局限；`word_boost` 默认值足以让第一次选择
+     就把它顶到前面，之后每选一次继续累加。
    - **热词**：`hot/<text>` 有权重时加 `hotword_boost + weight`；注释“热词”。
    - **近期**：读取 `last/<text>`，7 天内使用过的候选按剩余时间线性加
      `recent_boost`；注释“最近”。
@@ -87,7 +88,7 @@
 | `learn_boost` | int | 20000 | 学习命中加分 |
 | `user_boost` | int | 8000 | 用户词典基础加分 |
 | `hotword_boost` | int | 12000 | 热词基础加分 |
-| `word_boost` | int | 1000 | 全局词频基础加分 |
+| `word_boost` | int | 6000 | 全局词频基础加分（首次选择即生效） |
 | `decay_days` | int | 30 | 用户词典与全局词频衰减周期 |
 | `recent_boost` | int | 4000 | 7 天内使用过的加分上限 |
 | `profile_boost` | int | 3000 | 领域词加分 |

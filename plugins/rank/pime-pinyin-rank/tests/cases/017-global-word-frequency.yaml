@@ -11,9 +11,9 @@ steps:
     workspace:
       plugin/pime-pinyin-parse/raw: nihaoma
       plugin/pime-pinyin-translate/candidates:
-        - { text: 拟好, score: 501000, source: dict, words: 1 }
+        - { text: 拟好, score: 506000, source: dict, words: 1 }
         - { text: 你好, score: 500000, source: dict, words: 1 }
-# 选过“你好”后，换一个读音（nihaoma）也能靠全局词频把它顶到首位；关掉近期加分
-# 以排除 last/ 的干扰。
+# 选过一次“你好”后，换一个读音（nihaoma）也能靠全局词频把它顶到首位（原分差
+# 6000）；关掉近期加分以排除 last/ 的干扰。
     expect:
       first_candidate: { text: 你好, comment: 常用 }

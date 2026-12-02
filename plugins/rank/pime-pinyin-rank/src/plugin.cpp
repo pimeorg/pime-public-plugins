@@ -60,7 +60,7 @@ uint32_t g_profile = 0; /* 0 general, 1 chat, 2 code, 3 formal */
 uint32_t g_page_size = 5;
 uint32_t g_user_boost = 8000;
 uint32_t g_hotword_boost = 12000;
-uint32_t g_word_boost = 1000;
+uint32_t g_word_boost = 6000;
 uint32_t g_decay_days = 30;
 
 /* Owned text for user words injected from the KV store (candidate.text is
@@ -656,7 +656,7 @@ uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
         parse_counter(value, value_len, &c, &d);
         c = decayed(c, d);
         if (c == 0) continue;
-        list[i].score += g_word_boost + c * 500;
+        list[i].score += g_word_boost + c * 1000;
         if (!list[i].comment) list[i].comment = "常用";
         ++hits;
     }
@@ -912,7 +912,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_page_size = 5;
     g_user_boost = 8000;
     g_hotword_boost = 12000;
-    g_word_boost = 1000;
+    g_word_boost = 6000;
     g_decay_days = 30;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
@@ -1096,7 +1096,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_page_size = 5;
     g_user_boost = 8000;
     g_hotword_boost = 12000;
-    g_word_boost = 1000;
+    g_word_boost = 6000;
     g_decay_days = 30;
 }
 
