@@ -268,19 +268,58 @@ bool comment_is(const char* comment, const char* expected) {
                                    cstr_len(expected));
 }
 
+/* Forward declarations: these counter/key helpers are defined further down
+ * (user-dict section), after this function. */
+void parse_counter(const char* value, uint32_t len, uint32_t* count,
+                   uint32_t* day, uint32_t* base);
+uint32_t decayed(uint32_t count, uint32_t day);
+uint32_t make_pair_key(const char* prefix, const char* raw, uint32_t raw_len,
+                       const char* text, uint32_t text_len, char* out);
+
 /* Learned choice: entries under "pick/<raw>" whose key starts with the current
  * raw. An exact key is the strongest signal; a longer stored reading only
- * means the user typed a prefix of something they chose before. */
+ * means the user typed a prefix of something they chose before.
+ *
+ * The exact-reading boost is scaled by how often that word was actually chosen
+ * relative to the most-chosen word for the same reading (usr/ counters), so a
+ * single stray last pick cannot outweigh a word the user picks repeatedly.
+ * A thin history (this pick == max) still gets the full boost, preserving
+ * "last pick wins next time". */
 void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
-                    uint32_t count) {
+                    uint32_t count, uint32_t max_usr_count) {
     if (raw_len == 0) return;
     char prefix[kMaxKey];
     uint32_t prefix_len = 0;
     make_key("pick/", raw, raw_len, prefix, &prefix_len);
     store_scan(prefix, prefix_len, 8, [&](const char* key, uint32_t key_len,
                               const char* value, uint32_t value_len) {
-        const uint32_t boost =
-            key_len == prefix_len ? g_learn_boost : g_learn_boost / 2;
+        uint32_t boost;
+        if (key_len == prefix_len) {
+            /* How many times this exact word was chosen at this reading. */
+            uint32_t picked_count = 0;
+            char ukey[kMaxKey];
+            const uint32_t ukey_len =
+                make_pair_key("usr/", raw, raw_len, value, value_len, ukey);
+            char uval[32];
+            uint32_t uval_len = 0;
+            bool found = false;
+            if (ukey_len > 0 &&
+                store_get(ukey, ukey_len, uval, sizeof(uval), &uval_len,
+                          &found) &&
+                found) {
+                uint32_t c = 0;
+                uint32_t d = 0;
+                parse_counter(uval, uval_len, &c, &d, nullptr);
+                picked_count = decayed(c, d);
+            }
+            uint32_t scale = 1000;
+            if (max_usr_count > 0)
+                scale = picked_count * 1000u / max_usr_count;
+            if (scale < 100u) scale = 100u;
+            boost = g_learn_boost * scale / 1000u;
+        } else {
+            boost = g_learn_boost / 2;
+        }
         for (uint32_t i = 0; i < count; ++i) {
             if (list[i].len != value_len) continue;
             if (!Frame::equal(list[i].text, list[i].len, value, value_len))
@@ -639,7 +678,9 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
  * The scan prefix ends at the key's separator so a word learned at a longer
  * reading ("ling") is not recalled while typing its prefix ("lin"). */
 uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
-                          uint32_t* count, uint32_t max) {
+                          uint32_t* count, uint32_t max,
+                          uint32_t* out_max_count) {
+    if (out_max_count) *out_max_count = 0;
     if (raw_len == 0) return 0;
     char prefix[kMaxKey];
     uint32_t prefix_len =
@@ -652,6 +693,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
     }
     uint32_t injected = 0;
     uint32_t hits = 0;
+    uint32_t max_count = 0;
     store_scan(prefix, prefix_len, kMaxCandidates,
                [&](const char* key, uint32_t key_len, const char* value,
                    uint32_t value_len) {
@@ -665,6 +707,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    parse_counter(value, value_len, &c, &d, &base);
                    c = decayed(c, d);
                    if (c == 0) return true;
+                   if (c > max_count) max_count = c;
                    const uint32_t boost = g_user_boost + c * 500;
                    for (uint32_t i = 0; i < *count; ++i) {
                        if (list[i].len != word_len ||
@@ -681,7 +724,8 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    if (*count >= max || injected >= kMaxCandidates) return false;
                    char* slot = g_user_texts[injected];
                    for (uint32_t i = 0; i < word_len; ++i) slot[i] = word[i];
-                   const uint32_t use_base = base ? base : top_base;
+                   const uint32_t use_base =
+                       base > top_base ? base : top_base;
                    Candidate& candidate = list[(*count)++];
                    candidate.text = slot;
                    candidate.len = word_len;
@@ -695,6 +739,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    ++hits;
                    return true;
                });
+    if (out_max_count) *out_max_count = max_count;
     return hits;
 }
 
@@ -1125,9 +1170,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     /* Inject user words first so the boosts below (learning, base, hotwords,
      * recency, word frequency) treat an injected word exactly like the same
      * word when it is present in a larger candidate batch. */
+    uint32_t max_usr_count = 0;
     const uint32_t learned = apply_user_words(raw, raw_len, candidates, &count,
-                                              g_max_candidates);
-    apply_learning(raw, raw_len, candidates, count);
+                                              g_max_candidates, &max_usr_count);
+    apply_learning(raw, raw_len, candidates, count, max_usr_count);
     apply_base_boosts(candidates, count);
     const uint32_t hotword_hits = apply_hotwords(candidates, count);
     apply_recency(candidates, count, now);

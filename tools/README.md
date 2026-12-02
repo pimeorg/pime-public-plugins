@@ -11,6 +11,7 @@
 | `fetch_data` | 按 `assets.lock` / `models.lock` 下载并校验 sha256 |
 | `pinyin_dictgen` | rime-wanxiang → `data/pinyin/pinyin.dict`（音节分隔、去声调、按词频裁剪；`--singles/--words` 放大即得 `pinyin.full.dict` 全量词表） |
 | `pinyin_merge` | 把 `data/pinyin/extra.txt` 的常用短语并入 `pinyin.dict`（校验音节表与汉字数，补充表权威） |
+| `lm/build.py` | 从 `pinyin.dict` 生成字级 bigram+trigram 语言模型 `data/pinyin/lm.tsv`（Q8 条件对数概率，供 translate 的 `pinyin.lm` 资产做上下文排序） |
 
 示例：
 

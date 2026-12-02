@@ -449,7 +449,8 @@ WeaveText 的 `refresh_wubi` / `Schema::Wubi86` 包含四项行为，本轮按�
 - 仓颉只有 parse，没有 translate（首批未列）。
 - 在线语音（`net.wss`）插件未列入首批，`chains/speech/online.yaml` 以离线识别兜底。
 - native 插件与 iOS/HarmonyOS 平台专用打包未展开。
-- 拼音只有词频 + 内聚奖励，没有真正的 n-gram 上下文 LM；长句歧义排序不如
+- 拼音现有字级 bigram+trigram 上下文 LM（`pinyin.lm`，按光标前 1~2 字给候选
+  首字加权），但仍不是句子级/词级 gram 模型，长句整体歧义排序仍不如
   WeaveText 的 gram 模型。
 - 拼音词表为 20,069 条紧凑规模（基础词表 + `extra.txt` 补充）；五笔/仓颉仍是
   starter 规模。

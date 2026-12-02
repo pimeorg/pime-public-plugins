@@ -1,0 +1,8 @@
+name: context-lm-no-context
+# 无 surrounding_before 时 LM 严格 no-op，默认排序不变。
+event: { type: text, text: xun }
+workspace:
+  plugin/pime-pinyin-parse/raw: xun
+expect:
+  handled: true
+  first_candidate: { text: 训练 }

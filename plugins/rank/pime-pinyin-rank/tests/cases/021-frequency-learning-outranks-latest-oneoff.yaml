@@ -1,0 +1,56 @@
+name: frequency-learning-outranks-latest-oneoff
+# 累计选了很多次的词，不该被只选过一次的“最近选择”顶掉。
+# 先选「泥土」6 次、再选「你」1 次；同读 nitu 下「泥土」仍应第一。
+# 关掉最近加分，只考察 usr 计数与 pick 缩放的相对强弱。
+settings: { recent_boost: 0 }
+steps:
+  - event: { type: candidate, index: 1 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 0 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: candidate, index: 1 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+  - event: { type: text, text: nitu }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nitu
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你, score: 500000, source: dict, words: 1 }
+        - { text: 泥土, score: 500000, source: dict, words: 2 }
+    expect:
+      first_candidate: { text: 泥土 }

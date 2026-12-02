@@ -9,6 +9,7 @@
 |---|---|
 | `pinyin/pinyin.dict` | 全拼精简词表（`<音节 空格 音节>\t<word>\t<freq>`，18 万条；简拼/整句束搜索用） |
 | `pinyin/pinyin.full.dict` | 全拼全量词表（同上格式，161 万条 / 约 45 MB；完整音节精确查找用） |
+| `pinyin/lm.tsv` | 字级 bigram+trigram 语言模型（`B`/`T` 两段，Q8 条件对数概率；`tools/lm/build.py` 从词表生成，供 translate 上下文排序） |
 | `pinyin/SOURCES.md` | 词表来源（rime-wanxiang，CC BY 4.0）、生成器与裁剪规则 |
 | `wubi/wubi.dict` | 五笔 86 starter 词表（`<code>\t<word>\t<freq>`） |
 | `cangjie/cangjie.dict` | 仓颉 starter 码表（`<code>	<word>	<freq>`） |

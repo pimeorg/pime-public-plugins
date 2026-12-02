@@ -110,6 +110,33 @@ CollocationSlot g_collocations[kCollocationSlots];
 uint32_t g_collocation_count = 0;
 bool g_collocations_loaded = false;
 
+/* Character bigram+trigram language model for context-aware ranking. The table
+ * is generated from the dictionary (tools/lm/build.py) and only used when the
+ * host supplies the text before the caret: it breaks homophone ties by
+ * P(first char | preceding chars). Without context it is a strict no-op, so
+ * the dictionary/beam order is byte-identical to the text-only behaviour. */
+constexpr uint32_t kLmBytes = 3 * 1024 * 1024;
+constexpr uint32_t kLmSlots = 65536;
+constexpr int32_t kLmQ8PerBit = 256;    /* table stores log2 prob in 1/256 bit */
+constexpr int32_t kLmScorePerBit = 1000; /* millibit, same scale as log2_score */
+constexpr int32_t kLmOovQ8 = -1536;      /* unseen transition: -6 bits */
+constexpr int32_t kLmBackoffQ8 = -338;   /* log2(0.4) when only bigram fits */
+constexpr int32_t kLmMaxPenalty = 9000;  /* never outweigh word cohesion */
+
+struct LmSlot {
+    uint64_t key;
+    int32_t score;
+};
+
+alignas(8) uint8_t g_lm_buf[kLmBytes];
+LmSlot g_lm_bigram[kLmSlots];
+LmSlot g_lm_trigram[kLmSlots];
+bool g_lm_loaded = false;
+uint32_t g_context_lm_weight = 1000;
+uint32_t g_context_len = 0;
+uint32_t g_context_prev = 0;
+uint32_t g_context_last = 0;
+
 struct Entry {
     const char* key;
     const char* text;
@@ -290,6 +317,9 @@ struct Candidate {
     uint8_t words;
 };
 
+/* Merge-sort scratch for the context-LM re-rank (kept off the wasm stack). */
+Candidate g_lm_scratch[kMaxCandidates];
+
 uint32_t log2_score(uint32_t value) {
     if (value == 0) return 0;
     uint32_t bits = 0;
@@ -414,6 +444,206 @@ bool load_collocations() {
         collocation_insert((static_cast<uint64_t>(left) << 32) | right, score);
     }
     return g_collocation_count > 0;
+}
+
+/* ------------------------------------------------------ context n-gram LM */
+
+bool is_han(uint32_t cp) {
+    return (cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0x20000 && cp <= 0x2fa1f);
+}
+
+uint32_t lm_slot(uint64_t key) {
+    return static_cast<uint32_t>((key * 0x9E3779B97F4A7C15ull) >> 33) &
+           (kLmSlots - 1);
+}
+
+void lm_insert(LmSlot* table, uint64_t key, int32_t score) {
+    if (key == 0) return;
+    uint32_t slot = lm_slot(key);
+    for (uint32_t probes = 0; probes < kLmSlots; ++probes) {
+        LmSlot& entry = table[slot];
+        if (entry.key == key) return;
+        if (entry.key == 0) {
+            entry.key = key;
+            entry.score = score;
+            return;
+        }
+        slot = (slot + 1) & (kLmSlots - 1);
+    }
+}
+
+bool lm_lookup(const LmSlot* table, uint64_t key, int32_t* score) {
+    if (key == 0) return false;
+    uint32_t slot = lm_slot(key);
+    for (uint32_t probes = 0; probes < kLmSlots; ++probes) {
+        const LmSlot& entry = table[slot];
+        if (entry.key == key) {
+            *score = entry.score;
+            return true;
+        }
+        if (entry.key == 0) return false;
+        slot = (slot + 1) & (kLmSlots - 1);
+    }
+    return false;
+}
+
+bool lm_parse_i32(const char* s, uint32_t n, int32_t* out) {
+    uint32_t i = 0;
+    bool neg = false;
+    if (i < n && s[i] == '-') {
+        neg = true;
+        ++i;
+    }
+    if (i >= n) return false;
+    int64_t v = 0;
+    bool any = false;
+    while (i < n && s[i] >= '0' && s[i] <= '9') {
+        v = v * 10 + (s[i] - '0');
+        ++i;
+        any = true;
+    }
+    if (!any) return false;
+    *out = static_cast<int32_t>(neg ? -v : v);
+    return true;
+}
+
+/* Loads the character bigram+trigram LM once. Weight 0 disables it and skips
+ * the asset (same convention as the collocation table). */
+bool load_lm() {
+    if (g_lm_loaded) return true;
+    g_lm_loaded = true;
+    if (g_context_lm_weight == 0) return true;
+
+    AssetHandle handle;
+    if (!asset_open("pinyin.lm", &handle)) return false;
+    uint32_t size = 0;
+    bool ok =
+        asset_size(handle, &size) && size > 0 && size + 64 <= sizeof(g_lm_buf);
+    uint32_t got = 0;
+    if (ok)
+        ok = asset_read(handle, 0, size, g_lm_buf, sizeof(g_lm_buf), &got) &&
+             got > 0;
+    asset_close(handle);
+    if (!ok) return false;
+
+    const char* data = reinterpret_cast<const char*>(g_lm_buf);
+    const uint32_t len = got;
+    uint32_t section = 0; /* 1 = bigram rows, 2 = trigram rows */
+    uint32_t i = 0;
+    while (i < len) {
+        const char* line = data + i;
+        uint32_t n = 0;
+        while (i + n < len && data[i + n] != '\n' && data[i + n] != '\r') ++n;
+        i += n;
+        while (i < len && (data[i] == '\n' || data[i] == '\r')) ++i;
+        if (n == 0 || line[0] == '#') continue;
+        if (n == 1 && line[0] == 'B') {
+            section = 1;
+            continue;
+        }
+        if (n == 1 && line[0] == 'T') {
+            section = 2;
+            continue;
+        }
+        if (section == 0) continue;
+        const uint32_t want = section == 1 ? 2 : 3;
+        uint32_t cps[3] = {0, 0, 0};
+        uint32_t pos = 0;
+        bool good = true;
+        for (uint32_t k = 0; k < want; ++k) {
+            uint32_t used = 0;
+            cps[k] = utf8_decode(line + pos, n - pos, &used);
+            if (used == 0) {
+                good = false;
+                break;
+            }
+            pos += used;
+        }
+        if (!good || pos >= n || line[pos] != '\t') continue;
+        int32_t score = 0;
+        if (!lm_parse_i32(line + pos + 1, n - pos - 1, &score)) continue;
+        if (score < -32768) score = -32768;
+        if (section == 1) {
+            lm_insert(g_lm_bigram,
+                      (static_cast<uint64_t>(cps[0]) << 32) | cps[1], score);
+        } else {
+            const uint64_t key = (static_cast<uint64_t>(cps[0]) << 42) |
+                                 (static_cast<uint64_t>(cps[1]) << 21) | cps[2];
+            lm_insert(g_lm_trigram, key, score);
+        }
+    }
+    return true;
+}
+
+int32_t context_lead_score(uint32_t cur) {
+    if (g_context_len == 0 || g_context_lm_weight == 0 || cur == 0) return 0;
+    int32_t q8 = kLmOovQ8;
+    if (g_context_len >= 2) {
+        int32_t t = 0;
+        const uint64_t key = (static_cast<uint64_t>(g_context_prev) << 42) |
+                             (static_cast<uint64_t>(g_context_last) << 21) | cur;
+        if (lm_lookup(g_lm_trigram, key, &t)) {
+            q8 = t;
+        } else {
+            int32_t b = 0;
+            if (lm_lookup(g_lm_bigram,
+                          (static_cast<uint64_t>(g_context_last) << 32) | cur,
+                          &b))
+                q8 = b + kLmBackoffQ8;
+        }
+    } else {
+        int32_t b = 0;
+        if (lm_lookup(g_lm_bigram,
+                      (static_cast<uint64_t>(g_context_last) << 32) | cur, &b))
+            q8 = b;
+    }
+    int64_t delta = static_cast<int64_t>(q8) * kLmScorePerBit / kLmQ8PerBit;
+    delta = delta * g_context_lm_weight / 1000;
+    if (delta < -kLmMaxPenalty) delta = -kLmMaxPenalty;
+    return static_cast<int32_t>(delta);
+}
+
+/* Stable merge sort by descending score; equal scores keep input order. */
+void lm_sort(Candidate* a, uint32_t n) {
+    if (n < 2) return;
+    Candidate* src = a;
+    Candidate* dst = g_lm_scratch;
+    for (uint32_t width = 1; width < n; width *= 2) {
+        for (uint32_t i = 0; i < n; i += 2 * width) {
+            const uint32_t mid = i + width < n ? i + width : n;
+            const uint32_t end = i + 2 * width < n ? i + 2 * width : n;
+            uint32_t l = i, r = mid, k = i;
+            while (l < mid && r < end) {
+                if (src[l].score >= src[r].score)
+                    dst[k++] = src[l++];
+                else
+                    dst[k++] = src[r++];
+            }
+            while (l < mid) dst[k++] = src[l++];
+            while (r < end) dst[k++] = src[r++];
+        }
+        Candidate* t = src;
+        src = dst;
+        dst = t;
+    }
+    if (src != a)
+        for (uint32_t i = 0; i < n; ++i) a[i] = src[i];
+}
+
+/* Applies the leading-context LM term to each candidate and re-ranks stably.
+ * Only the first character is conditioned on the context; the internal word
+ * score already comes from the dictionary/beam. */
+void apply_context_lm(Candidate* list, uint32_t count) {
+    if (g_context_len == 0) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t cp = first_codepoint(list[i].text, list[i].len);
+        const int32_t delta = context_lead_score(cp);
+        if (delta == 0) continue;
+        const int64_t s = static_cast<int64_t>(list[i].score) + delta;
+        list[i].score = s < 0 ? 0 : static_cast<uint32_t>(s);
+    }
+    lm_sort(list, count);
 }
 
 /* ------------------------------------------------------- full word list */
@@ -1648,6 +1878,17 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
         g_collocations[i].key = 0;
         g_collocations[i].score = 0;
     }
+    g_context_lm_weight = 1000;
+    g_lm_loaded = false;
+    g_context_len = 0;
+    g_context_prev = 0;
+    g_context_last = 0;
+    for (uint32_t i = 0; i < kLmSlots; ++i) {
+        g_lm_bigram[i].key = 0;
+        g_lm_bigram[i].score = 0;
+        g_lm_trigram[i].key = 0;
+        g_lm_trigram[i].score = 0;
+    }
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -1658,6 +1899,8 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
             g_max_candidates = static_cast<uint32_t>(value);
         if (settings.uint("collocation_weight", &value) && value <= 2000)
             g_collocation_weight = static_cast<uint32_t>(value);
+        if (settings.uint("context_lm_weight", &value) && value <= 3000)
+            g_context_lm_weight = static_cast<uint32_t>(value);
         bool fuzzy = true;
         if (settings.boolean("fuzzy", &fuzzy)) g_fuzzy = fuzzy;
         bool passthrough = true;
@@ -1688,8 +1931,39 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 ? kMaxCandidates
                 : static_cast<uint32_t>(context_candidates);
 
+    /* Left context for the n-gram LM: last one/two Han characters before the
+     * caret. The host freezes this at composition start, so it is stable for
+     * the whole keystroke sequence. */
+    g_context_len = 0;
+    g_context_prev = 0;
+    g_context_last = 0;
+    {
+        const char* ctx = nullptr;
+        uint32_t clen = 0;
+        if (frame.context.text("surrounding_before", &ctx, &clen) && clen > 0) {
+            const uint32_t off1 = utf8_suffix_offset(ctx, clen, 1);
+            uint32_t used = 0;
+            const uint32_t c1 = utf8_decode(ctx + off1, clen - off1, &used);
+            if (used > 0 && is_han(c1)) {
+                g_context_last = c1;
+                g_context_len = 1;
+                const uint32_t off2 = utf8_suffix_offset(ctx, clen, 2);
+                if (off2 < off1) {
+                    uint32_t used0 = 0;
+                    const uint32_t c0 =
+                        utf8_decode(ctx + off2, off1 - off2, &used0);
+                    if (used0 > 0 && is_han(c0)) {
+                        g_context_prev = c0;
+                        g_context_len = 2;
+                    }
+                }
+            }
+        }
+    }
+
     if (!load_dict()) return PIME_NOT_FOUND;
     if (!load_collocations()) return PIME_NOT_FOUND;
+    if (!load_lm()) return PIME_NOT_FOUND;
 
     Built& literal = g_literal;
     literal.count = 0;
@@ -1814,7 +2088,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         (literal.count == 0 ||
          fixed_best > static_cast<int64_t>(literal.best) +
              (weak_literal_word ? 0 : kCorrectionMargin));
-    const Built& primary = use_corrected ? fixed : literal;
+    Built& primary = use_corrected ? fixed : literal;
+    apply_context_lm(primary.list, primary.count);
 
     Writer w(out, cap);
     w.map(4);

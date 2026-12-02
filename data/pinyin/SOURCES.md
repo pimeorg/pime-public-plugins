@@ -113,3 +113,10 @@ python -I tools/pinyin_merge --base /tmp/pinyin.full.dict \
 `collocations.tsv` 由 `tools/collocations/build.py` 从词表统计相邻汉字对，取
 前 40,000 对（约 520 KB），用于合成句的 bigram 打分。更换词表后一并重建并
 同步到插件 `assets/`。
+
+## 字级语言模型
+
+`lm.tsv` 由 `tools/lm/build.py` 从同一份词表统计词内相邻字，生成字级
+bigram+trigram 条件对数概率（Q8 量化），供 `pime-pinyin-translate` 的
+`pinyin.lm` 资产按光标前文本做同音消歧。更换词表后一并重建，并同步到插件
+`assets/pinyin.lm`。

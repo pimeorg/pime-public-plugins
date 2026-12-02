@@ -1,6 +1,6 @@
 description: 全拼词典翻译：音节串查词典，产出候选与分数
 id: pime-pinyin-translate
-version: 1.6.4
+version: 1.7.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -12,9 +12,9 @@ after: pime-shape-parse
 platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
             linux-x64, linux-arm64, android-arm64, android-x64, ios-arm64, ios-x64, harmony-arm64, harmony-x64]
 entry: pime_process
-capabilities: [workspace, asset.read, output.emit]
+capabilities: [workspace, asset.read, output.emit, surrounding.read]
 requires: [pime-pinyin-parse@^1.0]
-assets: [pinyin.dict, pinyin.full.dict, pinyin.collocations]
+assets: [pinyin.dict, pinyin.full.dict, pinyin.collocations, pinyin.lm]
 limits:
   memory_mb: 96
   instructions: 20000000
@@ -29,5 +29,6 @@ settings:
   - { key: max_candidates, type: int, default: 4096, min: 1, max: 4096 }
   - { key: fuzzy, type: bool, default: true }
   - { key: collocation_weight, type: int, default: 500, min: 0, max: 2000 }
+  - { key: context_lm_weight, type: int, default: 1000, min: 0, max: 3000 }
   - { key: english_passthrough, type: bool, default: true }
   - { key: mixed_uppercase, type: bool, default: true }
