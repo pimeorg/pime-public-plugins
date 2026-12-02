@@ -1,0 +1,35 @@
+name: context-budget-keeps-direct-prefix
+settings: { max_candidates: 64 }
+# Same pool crosses small-budget Top-K and full-sort paths; context wins over
+# the configured budget and preserves scores and stable candidate order.
+steps:
+  - event: { type: text, text: s }
+    context: { max_candidates: 1 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: s
+    expect:
+      handled: true
+      workspace:
+        candidates:
+          - { text: 是, score: 495247, source: dict, words: 1 }
+  - event: { type: text, text: s }
+    context: { max_candidates: 8 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: s
+    expect:
+      workspace:
+        candidates:
+          - { text: 是, score: 495247 }
+          - { text: 上, score: 492508 }
+          - { text: 说, score: 492204 }
+          - { text: 所, score: 490635 }
+          - { text: 随, score: 490548 }
+          - { text: 数, score: 489986 }
+          - { text: 书, score: 489964 }
+  - event: { type: text, text: s }
+    context: { max_candidates: 4096 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: s
+    expect:
+      first_candidate: { text: 是, score: 495247, source: dict, words: 1 }
+      candidates_include: [是, 上, 说, 所, 随, 数, 书]

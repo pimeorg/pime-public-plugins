@@ -1,0 +1,20 @@
+name: correction-trials-compare-unsorted-direct-pools
+settings: { max_candidates: 8 }
+event: { type: text, text: i }
+workspace:
+  plugin/pime-pinyin-parse/raw: i
+  # Synthetic producer fixture forces several large direct pools through
+  # best-only trials; final winner must still be fully ordered.
+  plugin/pime-pinyin-parse/corrections: [s, y, z, w, sh, zh, ch]
+expect:
+  handled: true
+  workspace:
+    candidates:
+      - { text: 是, score: 504547, source: corrected, words: 1 }
+      - { text: 上, score: 501808, source: corrected, words: 1 }
+      - { text: 说, score: 501504, source: corrected, words: 1 }
+      - { text: 数, score: 499286, source: corrected, words: 1 }
+      - { text: 书, score: 499264, source: corrected, words: 1 }
+      - { text: 似乎, score: 498689, source: corrected, words: 1 }
+      - { text: 适合, score: 498576, source: corrected, words: 1 }
+      - { text: 时, score: 498575, source: corrected, words: 1 }

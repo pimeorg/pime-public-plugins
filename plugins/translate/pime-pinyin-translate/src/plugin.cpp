@@ -228,6 +228,9 @@ DirectMatch g_direct_merge[kDirectPool]; /* merge-sort scratch */
 uint32_t g_direct_count = 0;      /* usable prefix once compose finishes */
 uint32_t g_direct_pool = 0;
 uint32_t g_direct_seq = 0;
+DirectMatch* g_direct_results = g_direct;
+bool g_direct_full_sorted = false;
+int32_t g_direct_best = 0;
 /* g_direct keeps pointers into Entry storage, so whole-input matches from the
  * full list get their own stable slots here for the rest of the call. */
 Entry g_exact_direct[kDirectPool];
@@ -1060,6 +1063,7 @@ void record_direct(const Entry& entry, int32_t score) {
             if (score <= match.score) return;
             match.entry = &entry;
             match.score = score;
+            if (score > g_direct_best) g_direct_best = score;
             /* Later seq puts the improved reading after its equals, like the
              * sorted insert did. */
             match.seq = ++g_direct_seq;
@@ -1071,6 +1075,7 @@ void record_direct(const Entry& entry, int32_t score) {
     DirectMatch& match = g_direct[g_direct_pool];
     match.entry = &entry;
     match.score = score;
+    if (score > g_direct_best) g_direct_best = score;
     match.seq = ++g_direct_seq;
     g_direct_hash[hole] = static_cast<uint16_t>(g_direct_pool + 1);
     ++g_direct_pool;
@@ -1082,10 +1087,52 @@ bool direct_before(const DirectMatch& a, const DirectMatch& b) {
     return a.seq < b.seq;
 }
 
-/* Bottom-up merge sort: O(n log n) regardless of input order, which matters
- * because the pool is grouped by reading and nowhere near sorted. */
-void finish_direct() {
+/* A worst-first heap uses the same total ordering as the full merge sort. */
+void sift_direct(DirectMatch* heap, uint32_t count, uint32_t root) {
+    const DirectMatch value = heap[root];
+    for (uint32_t child = root * 2 + 1; child < count; child = root * 2 + 1) {
+        if (child + 1 < count && direct_before(heap[child], heap[child + 1]))
+            ++child;
+        if (!direct_before(value, heap[child])) break;
+        heap[root] = heap[child];
+        root = child;
+    }
+    heap[root] = value;
+}
+
+/* Keep collection order untouched for small budgets: correction protection
+ * still needs to know whether a beam word belonged to the old top 4096. */
+void finish_direct(bool ranked) {
     const uint32_t n = g_direct_pool;
+    g_direct_results = g_direct;
+    g_direct_full_sorted = false;
+    g_direct_count = n < kMaxDirect ? n : kMaxDirect;
+    if (!ranked) return;
+    const uint32_t wanted =
+        g_context_candidates ? g_context_candidates : g_max_candidates;
+    const uint32_t keep =
+        wanted + kBeam < kMaxDirect ? wanted + kBeam : kMaxDirect;
+    if (keep < n / 4) {
+        DirectMatch* heap = g_direct_merge;
+        for (uint32_t i = 0; i < keep; ++i) heap[i] = g_direct[i];
+        for (uint32_t i = keep / 2; i > 0; --i)
+            sift_direct(heap, keep, i - 1);
+        for (uint32_t i = keep; i < n; ++i) {
+            if (!direct_before(g_direct[i], heap[0])) continue;
+            heap[0] = g_direct[i];
+            sift_direct(heap, keep, 0);
+        }
+        for (uint32_t count = keep; count > 1; --count) {
+            const DirectMatch worst = heap[0];
+            heap[0] = heap[count - 1];
+            heap[count - 1] = worst;
+            sift_direct(heap, count - 1, 0);
+        }
+        g_direct_results = heap;
+        g_direct_count = keep;
+        return;
+    }
+    g_direct_full_sorted = true;
     if (n == 0) {
         g_direct_count = 0;
         return;
@@ -1279,8 +1326,9 @@ void insert_path(uint32_t position, const Path& path, int32_t score) {
     if (count < kBeam) ++g_beam_count[position];
 }
 
-void compose() {
+void compose(bool ranked = true) {
     next_match_epoch();
+    g_direct_best = 0;
     compute_cover();
     g_direct_count = 0;
     g_direct_pool = 0;
@@ -1322,7 +1370,7 @@ void compose() {
             }
         }
     }
-    finish_direct();
+    finish_direct(ranked);
 }
 
 void append_letter(char c) {
@@ -1431,12 +1479,23 @@ Built g_fixed;
  * from the current input, so this must be called before composing the
  * corrected reading replaces it. */
 uint32_t direct_entry_score(const Candidate& candidate) {
-    for (uint32_t i = 0; i < g_direct_count; ++i) {
+    const uint32_t count =
+        g_direct_full_sorted ? g_direct_count : g_direct_pool;
+    for (uint32_t i = 0; i < count; ++i) {
         const Entry& entry = *g_direct[i].entry;
-        if (entry.text_len == candidate.len &&
-            Frame::equal(entry.text, entry.text_len, candidate.text,
-                         candidate.len))
-            return entry.score;
+        if (entry.text_len != candidate.len ||
+            !Frame::equal(entry.text, entry.text_len, candidate.text,
+                          candidate.len))
+            continue;
+        if (!g_direct_full_sorted && g_direct_pool > kMaxDirect) {
+            uint32_t ahead = 0;
+            for (uint32_t j = 0; j < g_direct_pool; ++j) {
+                if (direct_before(g_direct[j], g_direct[i]) &&
+                    ++ahead == kMaxDirect)
+                    return 0;
+            }
+        }
+        return entry.score;
     }
     return 0;
 }
@@ -1463,7 +1522,7 @@ void best_only(Built* out) {
         best = s < 0 ? 0 : static_cast<uint32_t>(s);
     }
     if (g_direct_count > 0) {
-        int64_t s = static_cast<int64_t>(g_direct[0].score) + kScoreBase;
+        int64_t s = static_cast<int64_t>(g_direct_best) + kScoreBase;
         uint32_t u = s < 0 ? 0 : static_cast<uint32_t>(s);
         if (u > best) best = u;
     }
@@ -1506,12 +1565,12 @@ void build_candidates(Built* out, bool allow_raw) {
      * but the dictionary can actually spell for this whole input follows it,
      * already in score order, so "全部" is not an arbitrary sixteen. */
     for (uint32_t i = 0; i < g_direct_count && out->count < limit; ++i) {
-        const Entry& entry = *g_direct[i].entry;
+        const Entry& entry = *g_direct_results[i].entry;
         if (entry.text_len >= kPathBytes) continue;
         const uint32_t slot =
             dedup_slot(out->list, out->count, entry.text, entry.text_len);
         if (slot == kNoSlot) continue;
-        int64_t score = static_cast<int64_t>(g_direct[i].score) + kScoreBase;
+        int64_t score = static_cast<int64_t>(g_direct_results[i].score) + kScoreBase;
         if (score < 0) score = 0;
         const uint32_t at = out->count;
         Candidate& candidate = out->list[at];
@@ -1720,7 +1779,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         g_mixed_raw_len = 0;
         for (uint32_t i = 0; i < cand_len; ++i) append_letter(corrections[ci][i]);
         if (g_input_len == 0) continue;
-        compose();
+        compose(false);
         best_only(&fixed);
         if (fixed.count == 0) continue;
         int64_t score = fixed.best;

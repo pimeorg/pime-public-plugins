@@ -113,6 +113,36 @@ def run(simulator: Path, assets: Path, init_hex: str, payload: bytes,
     return result.stdout, elapsed
 
 
+def focused_frames(scenario: str, settings: dict) -> list[dict]:
+    if scenario == "short":
+        readings = [(text, []) for text in (
+            "s", "y", "z", "c", "w", "n", "l", "sh", "zh", "ch",
+            "shi", "yi", "ni", "xi", "nh", "ws", "hbg", "xian",
+        )] * 12
+    else:
+        readings = [
+            ("wishi", ["wushi", "woshi"]),
+            ("xxiex", ["xiex"]),
+            ("nihap", ["nihao"]),
+            ("zhogn", ["zhong"]),
+            ("nihhao", ["nihao"]),
+            ("xxie", ["xie"]),
+            ("xiee", ["xie"]),
+            ("i", ["s", "y", "z", "w", "sh", "zh", "ch"]),
+            ("nihaox", ["nihao", "nihaoma", "nihaoya"]),
+        ] * 16
+    return [{
+        "event": {"type": "text", "text": text},
+        "workspace": {
+            "plugin/pime-pinyin-parse/raw": text,
+            "plugin/pime-pinyin-parse/corrections": corrections,
+        },
+        "context": {},
+        "config": {"settings": settings},
+        "assets": {},
+    } for text, corrections in readings]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sim", type=Path, required=True,
@@ -121,17 +151,37 @@ def main() -> int:
                         help="optional baseline executable for timing and output diff")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--seed", type=lambda value: int(value, 0), default=0xD1FF)
+    parser.add_argument("--scenario", choices=("legacy", "mixed", "short", "corrections"),
+                        default="legacy")
+    parser.add_argument("--max-candidates", type=int, default=64)
+    parser.add_argument("--context-candidates", type=int, default=0)
+    parser.add_argument("--fuzzy", choices=("on", "off"), default="on")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
 
+    if not 1 <= args.max_candidates <= 4096:
+        parser.error("--max-candidates must be 1..4096")
+    if not 0 <= args.context_candidates <= 4096:
+        parser.error("--context-candidates must be 0..4096")
     simulator = args.sim.resolve()
     baseline = args.compare.resolve() if args.compare else None
     assets = (ROOT / "plugins/translate/pime-pinyin-translate/assets").resolve()
-    frames = make_frames(args.seed)
+    settings = dict(SETTINGS, max_candidates=args.max_candidates,
+                    fuzzy=args.fuzzy == "on")
+    frames = (make_frames(args.seed) if args.scenario in ("legacy", "mixed")
+              else focused_frames(args.scenario, settings))
+    # Plugin settings are init-only. Legacy retains the original payload/hash;
+    # mixed explicitly tests one real fuzzy mode per simulator process.
+    if args.scenario != "legacy":
+        for frame in frames:
+            frame["config"]["settings"] = settings
+    if args.context_candidates:
+        for frame in frames:
+            frame["context"]["max_candidates"] = args.context_candidates
     payload = cbor.dumps(frames)
     init = cbor.dumps({
-        "settings": SETTINGS,
+        "settings": settings,
         "assets": {},
         "abi": {"major": 1, "minor": 0},
     }).hex()
@@ -140,16 +190,24 @@ def main() -> int:
     if baseline:
         timings["baseline"] = []
     outputs: dict[str, bytes] = {}
-    for _ in range(args.rounds):
+    for round_index in range(args.rounds):
         jobs = [("baseline", baseline), ("current", simulator)] if baseline else [
             ("current", simulator)
         ]
+        if round_index % 2:
+            jobs.reverse()
         for label, executable in jobs:
             assert executable is not None
             output, elapsed = run(executable, assets, init, payload, len(frames))
             timings[label].append(elapsed)
             outputs[label] = output
+            other = "baseline" if label == "current" else "current"
+            if other in outputs and outputs[other] != output:
+                print(f"outputs_identical=false round={round_index + 1}")
+                return 1
 
+    print(f"scenario={args.scenario} max_candidates={args.max_candidates} "
+          f"context_candidates={args.context_candidates} fuzzy={args.fuzzy}")
     print(f"frames={len(frames)} input_bytes={len(payload)} seed=0x{args.seed:X}")
     print(f"output_sha256={hashlib.sha256(outputs['current']).hexdigest()}")
     for label, values in timings.items():
