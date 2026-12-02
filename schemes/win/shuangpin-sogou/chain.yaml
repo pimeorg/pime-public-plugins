@@ -16,7 +16,7 @@ plugins:
   # 不设 max_candidates：让 translate/rank 用插件默认上限（640）。
   - { id: pime-pinyin-translate, after: pime-shape-parse, role: translate }
   - { id: pime-pinyin-rank, after: pime-pinyin-translate, role: rank,
-      settings: { page_size: 6, decay_days: 0 } }
+      settings: { page_size: 9, decay_days: 0 } }
   - { id: pime-special-candidates, after: pime-pinyin-rank, role: translate }
   - { id: pime-shortcuts, after: pime-special-candidates, role: translate }
   - { id: pime-hans-hant, after: pime-shortcuts, role: translate }
@@ -25,7 +25,7 @@ plugins:
       settings: { max_candidates: 12 } }
   - { id: pime-emoji-suggest, after: pime-english-translate, role: predict }
   - { id: pime-clip-code, after: pime-emoji-suggest, role: predict }
-  - { id: pime-candidates-format, after: pime-clip-code, role: format, settings: { page_size: 6 } }
+  - { id: pime-candidates-format, after: pime-clip-code, role: format, settings: { page_size: 9 } }
   - { id: pime-learn-user-dict, after: pime-candidates-format, role: learn }
   - { id: pime-predict-context, after: pime-learn-user-dict, role: predict }
   - { id: pime-app-mode, after: pime-predict-context, role: learn }

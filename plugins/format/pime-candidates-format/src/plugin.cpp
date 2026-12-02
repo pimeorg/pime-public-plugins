@@ -120,16 +120,19 @@ struct Reply {
     uint8_t command = 0; /* 0 none, 1 show, 2 hide, 3 commit */
     ArrayView candidates{};
     uint32_t page = 0;
+    /* Page size for this call (context override wins over the setting). */
+    uint32_t page_size = 0;
     const char* committed = nullptr;
     uint32_t committed_len = 0;
 };
 
 void write_items(Writer& w, const Reply& reply) {
     const uint32_t total = static_cast<uint32_t>(reply.candidates.count);
-    uint32_t start = reply.page * g_page_size;
+    const uint32_t page_size = reply.page_size ? reply.page_size : g_page_size;
+    uint32_t start = reply.page * page_size;
     if (start > total) start = total;
     uint32_t shown = total - start;
-    if (shown > g_page_size) shown = g_page_size;
+    if (shown > page_size) shown = page_size;
     if (shown > kMaxShown) shown = kMaxShown;
 
     cmd_show_candidates_begin(w, shown);
@@ -274,6 +277,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Reply reply;
     reply.candidates = candidates;
     reply.page = page;
+    reply.page_size = page_size;
 
     if (is_key && same(action, action_len, "escape")) {
         reply.handled = true;

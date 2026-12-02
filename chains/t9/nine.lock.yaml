@@ -16,8 +16,8 @@ plugins:
   version: 1.0.1
   code_hash: sha256:11bbab74e4a1081d0a422b5bd771e7911476ee049387647de933c451272c8f86
 - id: pime-candidates-format
-  version: 1.5.3
-  code_hash: sha256:d2131d35b4bd14644956b04620b5c5643167ef2d3e215ed09ef9daef01dd12d6
+  version: 1.5.4
+  code_hash: sha256:184d964e53e6f1a3c1a8f6e132722d463524b9ed29d0bfa44f092fc7f82ba462
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01
