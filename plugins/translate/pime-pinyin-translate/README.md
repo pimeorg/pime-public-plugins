@@ -147,6 +147,28 @@ manifest 将 `instructions` 提高到 20M、`time_ms` 提高到 10，覆盖 64 �
 是最重的路径；插件侧的候选数组遍历已改为单次游标，避免下游插件按索引重扫
 数组（见 `pimeplug::ArrayView::Cursor`）。
 
+长输入热路径在词典加载时把读音音节 intern 成 ID，避免每条词重复扫描键串寻找
+空格；一次 compose 内缓存相同“输入位置、音节 ID、片段长度”的匹配结果。
+`align()` 对同一词条、音节序号和输入位置只扩展累计罚分最低的到达状态；较高
+代价的路径具有相同后续选择，不能产生更优边；等价代价保留首次到达顺序。该剪枝
+不裁剪候选或改变匹配规则。代价是约 0.9 MiB 匹配缓存及约 2.8 MiB 词条音节 ID。
+
+可用原生模拟器复测（在仓库根目录执行）：
+
+```sh
+cmake --build build/native --target sim_pime_pinyin_translate -j
+python tests/perf/pinyin_translate_bench.py \
+  --sim build/native/sim/sim_pime_pinyin_translate.exe
+```
+
+对比基线时加 `--compare <旧版模拟器路径>`。固定种子 `0xD1FF` 生成 1,251 帧，
+覆盖全拼、简拼、混输、半音节、随机输入和全部 411 个词典音节。Windows MinGW
+Release 15 轮中位数为 5.831 s → 2.375 s（约 2.46×；4.661 → 1.898 ms/帧），
+前后输出字节完全相同，SHA-256 为
+`cf3216389d7b7d83160d223ed0b60e2617afced94768446ff6f4115b884b713a`。不同批次受
+主机负载影响，绝对耗时会波动；比较应使用同机交错运行。时间包含模拟器启动和
+一次词典加载摊销；这是原生算法比较，不代表目标设备 WASM 的端到端延迟。
+
 ## 用例
 
 `tests/cases/`：`nihao`、`ws` 简拼、`nh`、`wsm` 整句、`hbg` → 还不够、

@@ -40,6 +40,9 @@ constexpr uint32_t kScratchBytes = 16384;
 constexpr uint32_t kMaxInputBytes = 64;
 constexpr uint32_t kMaxSyllables = 8;
 constexpr uint32_t kMaxEntries = 196608;
+constexpr uint32_t kMaxSyllableTypes = 512;
+constexpr uint32_t kSyllableHashSlots = 1024;
+constexpr uint32_t kMatchLengths = 7;
 constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
 /* Complete rime-wanxiang word list (1.6M entries). It is not walked entry by
  * entry: only exact, complete-syllable readings are looked up in it, so the
@@ -121,11 +124,78 @@ struct Entry {
     uint32_t last_cp;
     uint8_t syllables;
     uint8_t bucket;
+    uint16_t syllable_id[kMaxSyllables];
 };
+
+struct Syllable {
+    const char* text;
+    uint8_t len;
+    uint32_t hash;
+};
+
+Syllable g_syllable_types[kMaxSyllableTypes];
+uint16_t g_syllable_hash_table[kSyllableHashSlots];
+uint32_t g_syllable_type_count = 0;
+
+uint32_t syllable_hash(const char* text, uint32_t len) {
+    uint32_t hash = 2166136261u;
+    for (uint32_t i = 0; i < len; ++i) {
+        hash ^= static_cast<uint8_t>(text[i]);
+        hash *= 16777619u;
+    }
+    hash ^= len;
+    hash *= 16777619u;
+    return hash;
+}
+
+uint16_t intern_syllable(const char* text, uint32_t len) {
+    const uint32_t hash = syllable_hash(text, len);
+    uint32_t slot = hash & (kSyllableHashSlots - 1);
+    for (uint32_t probe = 0; probe < kSyllableHashSlots; ++probe) {
+        const uint16_t ref = g_syllable_hash_table[slot];
+        if (ref == 0) {
+            if (g_syllable_type_count == kMaxSyllableTypes) return UINT16_MAX;
+            const uint16_t id = static_cast<uint16_t>(g_syllable_type_count++);
+            g_syllable_types[id] = {text, static_cast<uint8_t>(len), hash};
+            g_syllable_hash_table[slot] = static_cast<uint16_t>(id + 1);
+            return id;
+        }
+        const uint16_t id = static_cast<uint16_t>(ref - 1);
+        const Syllable& existing = g_syllable_types[id];
+        if (existing.hash == hash && existing.len == len &&
+            Frame::equal(existing.text, existing.len, text, len)) {
+            return id;
+        }
+        slot = (slot + 1) & (kSyllableHashSlots - 1);
+    }
+    return UINT16_MAX;
+}
 
 Entry g_entries[kMaxEntries];
 uint32_t g_entry_count = 0;
 uint32_t g_bucket_begin[28];
+
+/* Dominance memo for align(): at a fixed entry, syllable index and raw input
+ * position, all suffix paths are identical. A state reached with no lower
+ * accumulated cost is dominated; skipping it preserves the best edge and its
+ * first-arrival tie order. Generation stamps avoid clearing this table for
+ * every dictionary entry. */
+uint32_t g_align_generation = 0;
+uint32_t g_align_stamp[kMaxSyllables + 1][kMaxInputBytes + 1] = {};
+int32_t g_align_best_cost[kMaxSyllables + 1][kMaxInputBytes + 1];
+
+uint32_t next_align_generation() {
+    if (++g_align_generation == 0) {
+        for (uint32_t syllable = 0; syllable <= kMaxSyllables; ++syllable) {
+            for (uint32_t position = 0; position <= kMaxInputBytes; ++position) {
+                g_align_stamp[syllable][position] = 0;
+            }
+        }
+        g_align_generation = 1;
+    }
+    return g_align_generation;
+}
+
 
 /* One-syllable entries per bucket, by descending score, built once at load.
  * A single-letter input matches every one-syllable entry in its bucket (~2k
@@ -613,6 +683,7 @@ bool load_dict() {
 
     uint32_t cursor[27];
     for (uint32_t c = 0; c < 27; ++c) cursor[c] = g_bucket_begin[c];
+    bool syllable_index_ok = true;
     dict.each([&](const DictEntry& e) {
         if (e.key_len == 0 || e.text_len == 0 || e.text_len + 1 > kPathBytes)
             return;
@@ -633,7 +704,26 @@ bool load_dict() {
         slot.last_cp = last_codepoint(e.text, e.text_len);
         slot.syllables = syllables;
         slot.bucket = bucket;
+        uint32_t key_start = 0;
+        uint32_t syllable_index = 0;
+        for (uint32_t i = 0; i <= e.key_len; ++i) {
+            if (i != e.key_len && e.key[i] != ' ') continue;
+            const uint32_t syllable_len = i - key_start;
+            if (syllable_index >= syllables || syllable_len > UINT8_MAX) {
+                syllable_index_ok = false;
+                return;
+            }
+            const uint16_t id = intern_syllable(e.key + key_start, syllable_len);
+            if (id == UINT16_MAX) {
+                syllable_index_ok = false;
+                return;
+            }
+            slot.syllable_id[syllable_index++] = id;
+            key_start = i + 1;
+        }
+        if (syllable_index != syllables) syllable_index_ok = false;
     });
+    if (!syllable_index_ok) return false;
     g_entry_count = total;
 
     /* Collect the one-syllable entries and order each bucket by score. The
@@ -811,6 +901,56 @@ bool match_chunk(const char* chunk, uint32_t chunk_len,
     *cost = kFuzzyCost +
             static_cast<int32_t>(right_len - left_len) * kAbbrevCost;
     return true;
+}
+
+/* Memoizing a match for (input position, syllable id, consumed letters) avoids
+ * repeating fuzzy canonicalization and prefix comparisons for every word that
+ * shares a syllable. Epoch stamps make per-compose invalidation O(1). */
+struct MatchCacheCell {
+    uint16_t epoch;
+    int16_t cost;  // -1 = no match
+};
+
+MatchCacheCell g_match_cache[kMaxInputBytes + 1][kMaxSyllableTypes]
+                            [kMatchLengths] = {};
+uint16_t g_match_epoch = 0;
+
+void next_match_epoch() {
+    if (++g_match_epoch == 0) {
+        for (uint32_t position = 0; position <= kMaxInputBytes; ++position) {
+            for (uint32_t syllable = 0; syllable < kMaxSyllableTypes; ++syllable) {
+                for (uint32_t length = 0; length < kMatchLengths; ++length) {
+                    g_match_cache[position][syllable][length].epoch = 0;
+                }
+            }
+        }
+        g_match_epoch = 1;
+    }
+}
+
+bool match_chunk_cached(uint32_t position, uint32_t syllable_id,
+                        uint32_t chunk_len, int32_t* cost) {
+    const Syllable& syllable = g_syllable_types[syllable_id];
+    if (chunk_len >= kMatchLengths) {
+        return match_chunk(g_input + position, chunk_len, syllable.text,
+                           syllable.len, cost);
+    }
+    MatchCacheCell& cell =
+        g_match_cache[position][syllable_id][chunk_len];
+    if (cell.epoch == g_match_epoch) {
+        if (cell.cost < 0) return false;
+        *cost = cell.cost;
+        return true;
+    }
+
+    int32_t computed = 0;
+    const bool matched =
+        match_chunk(g_input + position, chunk_len, syllable.text, syllable.len,
+                    &computed);
+    cell.epoch = g_match_epoch;
+    cell.cost = matched ? static_cast<int16_t>(computed) : -1;
+    if (matched) *cost = computed;
+    return matched;
 }
 
 void insert_edge(uint32_t position, uint32_t syllables, const Entry& entry,
@@ -994,7 +1134,17 @@ void add_edge(uint32_t position, const Entry& entry, uint32_t next,
 /* Try every way this entry can cover the raw letters from `start`: each
  * syllable consumes between one letter (initial) and its full spelling. */
 void align(const Entry& entry, uint32_t start, uint32_t syllable,
-           uint32_t key_pos, uint32_t pos, int32_t cost) {
+           uint32_t pos, int32_t cost) {
+    if (entry.syllables > 1) {
+        const uint32_t generation = g_align_generation;
+        if (g_align_stamp[syllable][pos] == generation &&
+            cost >= g_align_best_cost[syllable][pos]) {
+            return;
+        }
+        g_align_stamp[syllable][pos] = generation;
+        g_align_best_cost[syllable][pos] = cost;
+    }
+
     if (syllable == entry.syllables) {
         add_edge(start, entry, pos, cost);
         return;
@@ -1002,25 +1152,26 @@ void align(const Entry& entry, uint32_t start, uint32_t syllable,
     const uint32_t remaining = g_input_len - pos;
     if (remaining < entry.syllables - syllable) return;
 
-    uint32_t key_end = key_pos;
-    while (key_end < entry.key_len && entry.key[key_end] != ' ') ++key_end;
-    const uint32_t syllable_len = key_end - key_pos;
+    const uint16_t syllable_id = entry.syllable_id[syllable];
+    const uint32_t syllable_len = g_syllable_types[syllable_id].len;
     if (syllable_len == 0) return;
     const uint32_t max_k = syllable_len < remaining ? syllable_len : remaining;
-    const uint32_t next_key =
-        key_end < entry.key_len ? key_end + 1 : entry.key_len;
     for (uint32_t k = 1; k <= max_k; ++k) {
         int32_t chunk_cost = 0;
-        if (!match_chunk(g_input + pos, k, entry.key + key_pos, syllable_len,
-                         &chunk_cost))
-            continue;
+        if (!match_chunk_cached(pos, syllable_id, k, &chunk_cost)) continue;
         /* The rest must still be coverable, or this edge can never reach the
          * end of the input. */
         if (!g_cover[pos + k]) continue;
-        align(entry, start, syllable + 1, next_key, pos + k,
-              cost + chunk_cost);
+        align(entry, start, syllable + 1, pos + k, cost + chunk_cost);
     }
 }
+
+/* Start a memo generation for one dictionary entry at this input position. */
+void align_entry(const Entry& entry, uint32_t start) {
+    if (entry.syllables > 1) next_align_generation();
+    align(entry, start, 0, start, 0);
+}
+
 
 /* True when text[0..len) is a prefix of some syllable, honoring the same
  * fuzzy equivalences match_chunk accepts. */
@@ -1084,14 +1235,14 @@ void build_edges(uint32_t position) {
     if (g_single_ready && g_input_len == 1) {
         const uint32_t single_end = g_single_begin[bucket + 1];
         for (uint32_t i = g_single_begin[bucket]; i < single_end; ++i)
-            align(g_entries[g_single_idx[i]], position, 0, 0, position, 0);
+            align_entry(g_entries[g_single_idx[i]], position);
         return;
     }
 
     for (uint32_t index = begin; index < end; ++index) {
         const Entry& entry = g_entries[index];
         if (entry.syllables > remaining) continue;
-        align(entry, position, 0, 0, position, 0);
+        align_entry(entry, position);
     }
     exact_edges(position);
 }
@@ -1129,6 +1280,7 @@ void insert_path(uint32_t position, const Path& path, int32_t score) {
 }
 
 void compose() {
+    next_match_epoch();
     compute_cover();
     g_direct_count = 0;
     g_direct_pool = 0;
@@ -1420,6 +1572,9 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_full_body = 0;
     g_exact_direct_count = 0;
     g_entry_count = 0;
+    g_syllable_type_count = 0;
+    for (uint32_t i = 0; i < kSyllableHashSlots; ++i)
+        g_syllable_hash_table[i] = 0;
     g_input_len = 0;
     g_tail_len = 0;
     g_mixed_raw_len = 0;
@@ -1455,6 +1610,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     }
     return PIME_OK;
 }
+
 
 PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                                      uint8_t* out, uint32_t cap,
