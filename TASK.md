@@ -1,5 +1,24 @@
 # TASK
 
+## 本轮：补齐「嗯 / 嗯嗯」（2026-12-03）
+
+环境：Windows 11 / NDK WASM。用户反馈 `en`、`enen` 打不出「嗯」「嗯嗯」。
+
+- [x] 定位：`pinyin.dict` / `pinyin.full.dict` 均无「嗯」；wanxiang 源读音
+      （`n`/`ng`）不在 413 音节表内，生成时被过滤，rank 的热词表只能加分
+      不能造词
+- [x] `extra.txt` 补 `en 嗯 120000`、`en en 嗯嗯 60000`，合并精简与全量词表
+- [x] 重建 `collocations.tsv` / `lm.tsv`，同步 `pime-pinyin-translate/assets`
+- [x] `pime-pinyin-translate` 1.7.1 → 1.7.2；5 个 Windows 方案包版本钉、
+      拼音/双拼链锁重新生成
+- [x] WASM 包与 `dist/schemes` 重新装配，宿主 `build/dist` 重新 stage
+- [x] native 349/349；`check_plugins` 0 error / 2 warning；两条拼音链
+      `chainc --check` 通过
+- [x] Notepad4 实测：干净学习库下 `en` → 嗯、`enen` → 嗯嗯；已有学习历史时
+      嗯/嗯嗯 分别在第 2/第 3 位，选择后会按学习上移
+
+> 提醒：上一轮「直配候选按预算排序」仍有 4 项未勾选，本轮未改动。
+
 ## 本轮：直配候选按预算排序（2026-12-02）
 
 环境：Windows 11 / MinGW Release / NDK WASM；用户要求继续优化拼音插件性能。

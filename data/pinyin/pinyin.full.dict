@@ -1,4 +1,4 @@
-# Full pinyin dictionary derived from rime-wanxiang.
+# Compact pinyin dictionary derived from rime-wanxiang.
 # Source: https://github.com/amzxyz/rime_wanxiang (CC BY 4.0).
 # Format: <space separated syllables>\t<word>\t<frequency>
 a	啊	759839
@@ -300238,6 +300238,7 @@ ei yo wo	诶哟我	378
 ei yo wo ca	诶哟我擦	50
 ei you wo	诶呦我	360
 ei you you	诶呦呦	292
+en	嗯	120000
 en	恩	31821
 en	摁	18421
 en	蒽	1604
@@ -300325,6 +300326,7 @@ en duan yi jue	恩断义绝	182
 en duo cheng yuan	恩多成怨	3
 en duo la	恩多拉	346
 en duo ye	恩多耶	52
+en en	嗯嗯	60000
 en en ai ai	恩恩爱爱	188
 en en bao bei	恩恩宝贝	76
 en en shi wo	恩恩是我	130

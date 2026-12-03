@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.2
+
+- 词表补充「嗯」（`en`）与「嗯嗯」（`en en`）。rime-wanxiang 的源读音
+  （`n`/`ng`）不在 413 音节表内，生成时被过滤，导致两个词表都没有这个常用
+  语气词；现在由 `data/pinyin/extra.txt` 显式补入并提高词频，`en` 的首选由
+  「恩」变为「嗯」，`enen` 直接出「嗯嗯」。
+- 重新生成 `pinyin.collocations` 与 `pinyin.lm`；精简词表 181,658 条。
+
 ## 1.7.1
 
 - 整串输入本身是一个完整音节时（如 `lin`、`xun`、`nan`、`xian`），凡是有音节

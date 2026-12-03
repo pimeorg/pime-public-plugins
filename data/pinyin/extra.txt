@@ -6,6 +6,8 @@
 # and make the phrase reachable for initials.
 
 # greetings and daily chat
+en	嗯	120000
+en en	嗯嗯	60000
 wan an	晚安	120000
 zao an	早安	60000
 zao shang hao	早上好	2500000
