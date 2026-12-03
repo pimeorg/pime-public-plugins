@@ -1,6 +1,10 @@
 # AGENTS.md
 
-pime-core 是跨平台输入法内核的**原生库**（dll / so / dylib / framework），不是 App。宿主（TSF、InputMethodKit、InputMethodService、IME Kit、IBus/Fcitx5）加载 core 并实现 HAL 回调。
+pime-public-plugin 是 PIME 的**插件与方案包仓库**：所有输入法能力都由 `plugins/<role>/<id>` 下的插件实现，`chains/` 与 `schemes/` 只负责把它们组装成可安装的方案包。
+
+## 第一原则：插件就是一切
+
+**插件就是一切。** 产品的全部输入法业务都在插件里实现；不在插件之外实现任何输入法逻辑，新能力一律以新插件或插件 `settings` 的形式加入，并遵循「一个插件 = 一个目录 = 一个包 = 一个 id + SemVer」。
 
 ## 不可违反
 
