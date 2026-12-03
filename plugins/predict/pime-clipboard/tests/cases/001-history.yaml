@@ -1,0 +1,19 @@
+name: clipboard-history-open-and-pick
+steps:
+  - event: { type: clipboard, action: 0, text: "first" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 0, text: "second" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 1 }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: second, label: "1" }
+            - { text: first, label: "2" }
+  - event: { type: candidate, index: 1 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: first }

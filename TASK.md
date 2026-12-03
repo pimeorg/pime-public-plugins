@@ -1,5 +1,19 @@
 # TASK
 
+## 本轮：剪贴板历史插件（2026-12-03）
+
+环境：Windows 11 / pime-core + pime-win + NDK WASM。用户要求用 Lua 写剪贴板插件，
+按 Win+V 打开历史。
+
+- [x] 新插件 `pime-clipboard`（Lua，predict）：JSON 历史、单行预览、按索引提交原文
+- [x] 8 个 Windows 方案链加入插件并重新装配 `dist/schemes`
+- [x] 宿主侧：监听剪贴板、隐藏会话记录、注册 Win+V、数字/空格/回车/点击选词
+- [x] `pime.exe --clipboard` 探针：UPDATE / OPEN / Select 输出正确
+- [x] 端到端：demo 编辑器按 Win+V 出候选，按 1 提交剪贴板原文
+- [x] `check_plugins` 0 error；`tests/conformance/run.py` ok
+
+> 提醒：上一轮「直配候选按预算排序」仍有 4 项未勾选，本轮未改动。
+
 ## 本轮：补齐「嗯 / 嗯嗯」（2026-12-03）
 
 环境：Windows 11 / NDK WASM。用户反馈 `en`、`enen` 打不出「嗯」「嗯嗯」。

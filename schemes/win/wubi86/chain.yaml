@@ -14,4 +14,5 @@ plugins:
       settings: { max_candidates: 32 } }
   - { id: pime-rank-default, after: pime-wubi-translate, role: rank,
       settings: { max_candidates: 32 } }
-  - { id: pime-candidates-format, after: pime-rank-default, role: format, settings: { page_size: 9 } }
+  - { id: pime-clipboard, after: pime-rank-default, role: predict }
+  - { id: pime-candidates-format, after: pime-clipboard, role: format, settings: { page_size: 9 } }
