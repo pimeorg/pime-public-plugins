@@ -4,7 +4,9 @@ workspace:
   plugin/pime-pinyin-parse/raw: xian
   plugin/pime-pinyin-parse/syllables: [xian]
 # xian 既是完整音节（先），也能切成 xi+an（西安）；两种解释都保留。
+# “先”把整串字母读成一个音节且一字不缺，优先于“想”（xiang，少一个 g）
+# 和“西安”（另造了一个音节边界但两个音节都完整拼出），后者仍在候选里。
 expect:
   handled: true
-  first_candidate: { text: 想 }
-  candidates_include: [西安]
+  first_candidate: { text: 先 }
+  candidates_include: [西安, 想]

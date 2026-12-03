@@ -74,6 +74,14 @@ constexpr int32_t kContextLog = 26500;
 constexpr int32_t kAbbrevCost = 300;   /* per omitted letter */
 constexpr int32_t kFuzzyCost = 2000;   /* per fuzzy initial/final */
 constexpr int32_t kWordBonus = 9000;   /* compound-word cohesion per extra letter */
+/* The raw input is itself a complete syllable, so any reading that leaves part
+ * of a syllable untyped is a guess: it either splits the letters into several
+ * syllables ("lin" -> "li" + "n" -> 理论) or stretches them over a longer one
+ * ("lin" -> 领, "xian" -> 想). Frequencies are big enough that such frequent
+ * words otherwise outrank 林, which spells "lin" on its own; charge them so the
+ * reading that uses every letter as typed wins. Inputs that are not a single
+ * syllable ("ws", "hbg", "deg", "nihao") are unaffected. */
+constexpr int32_t kSplitGuessCost = 4000;
 constexpr int32_t kScoreBase = 500000;
 constexpr int32_t kCollocationFloor = 14000; /* ignore rare pairs */
 constexpr int32_t kCollocationCap = 9000;   /* never outweigh word cohesion */
@@ -265,6 +273,10 @@ uint32_t g_exact_direct_count = 0;
 
 char g_input[kMaxInputBytes];
 uint32_t g_input_len = 0;
+/* True when the whole raw input is one complete syllable ("lin", not "lini").
+ * Only then can a multi-syllable reading be a split of something already
+ * spelled out, and only then does kSplitGuessCost apply. */
+bool g_input_syllable = false;
 
 /* cover[i] is true when g_input[i..] can be split into one or more syllable
  * prefixes. A complete lattice path must end at g_input_len, so every branch
@@ -1439,7 +1451,10 @@ void align(const Entry& entry, uint32_t start, uint32_t syllable,
         /* The rest must still be coverable, or this edge can never reach the
          * end of the input. */
         if (!g_cover[pos + k]) continue;
-        align(entry, start, syllable + 1, pos + k, cost + chunk_cost);
+        int32_t edge_cost = cost + chunk_cost;
+        if (g_input_syllable && k < syllable_len)
+            edge_cost += kSplitGuessCost;
+        align(entry, start, syllable + 1, pos + k, edge_cost);
     }
 }
 
@@ -1559,6 +1574,8 @@ void insert_path(uint32_t position, const Path& path, int32_t score) {
 void compose(bool ranked = true) {
     next_match_epoch();
     g_direct_best = 0;
+    g_input_syllable =
+        g_input_len > 0 && is_syllable(g_input, g_input_len);
     compute_cover();
     g_direct_count = 0;
     g_direct_pool = 0;

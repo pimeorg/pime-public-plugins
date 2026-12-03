@@ -5,4 +5,4 @@ workspace:
   plugin/pime-pinyin-parse/raw: xun
 expect:
   handled: true
-  first_candidate: { text: 训练 }
+  first_candidate: { text: 训 }

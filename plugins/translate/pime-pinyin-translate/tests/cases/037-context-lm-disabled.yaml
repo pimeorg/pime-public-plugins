@@ -1,5 +1,5 @@
 name: context-lm-disabled
-# context_lm_weight=0 关闭上下文 LM，回到默认排序（训练）。
+# context_lm_weight=0 关闭上下文 LM，回到默认排序（训）。
 settings: { context_lm_weight: 0 }
 event: { type: text, text: xun }
 context: { surrounding_before: 咨 }
@@ -7,4 +7,4 @@ workspace:
   plugin/pime-pinyin-parse/raw: xun
 expect:
   handled: true
-  first_candidate: { text: 训练 }
+  first_candidate: { text: 训 }
