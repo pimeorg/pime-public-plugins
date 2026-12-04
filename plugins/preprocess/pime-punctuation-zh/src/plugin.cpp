@@ -63,12 +63,23 @@ bool blocked_action(const char* action, uint32_t len) {
     return text_equal(action, len, "space") || text_equal(action, len, "enter") ||
            text_equal(action, len, "escape") ||
            text_equal(action, len, "backspace") ||
-           text_equal(action, len, "tab") || text_equal(action, len, "delete");
+           text_equal(action, len, "tab") || text_equal(action, len, "delete") ||
+           text_equal(action, len, "pageup") ||
+           text_equal(action, len, "pagedown") ||
+           text_equal(action, len, "left") || text_equal(action, len, "right") ||
+           text_equal(action, len, "up") || text_equal(action, len, "down") ||
+           text_equal(action, len, "home") || text_equal(action, len, "end");
+}
+
+bool is_scheme(const char* text, uint32_t len) {
+    return text_equal(text, len, "http") || text_equal(text, len, "https") ||
+           text_equal(text, len, "ftp") || text_equal(text, len, "ftps") ||
+           text_equal(text, len, "file");
 }
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, bool quote,
                     bool quote_valid, const char* text, uint32_t text_len,
-                    bool handled) {
+                    bool handled, bool precommit = false) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -84,11 +95,14 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, bool quote,
     w.key("handled");
     w.boolean(handled);
     w.key("commands");
+    w.array((precommit ? 1u : 0u) + (handled ? 1u : 0u));
+    if (precommit) {
+        w.map(1);
+        w.key("type");
+        w.text("precommit");
+    }
     if (handled) {
-        w.array(1);
         cmd_commit(w, text, text_len);
-    } else {
-        w.array(0);
     }
     *out_len = w.size();
     return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
@@ -139,6 +153,76 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
+    /* A mark typed while a preedit is active must first commit that preedit:
+     * ask the core to replay the key after a synthetic Space commit. The probe
+     * pass only emits `precommit`; the replay runs the normal conversion with
+     * an empty buffer. URL (`strip`), URL-start `.`/`:` and the apostrophe
+     * separator are left to downstream plugins. */
+    {
+        const char* type = nullptr;
+        uint32_t type_len = 0;
+        const bool has_type = frame.event.text("type", &type, &type_len);
+        const bool is_key = has_type && text_equal(type, type_len, "key");
+        const bool is_text = has_type && text_equal(type, type_len, "text");
+        const char* strip = nullptr;
+        uint32_t strip_len = 0;
+        const bool strip_active =
+            frame.root.text("strip", &strip, &strip_len) && strip_len > 0;
+        const char* comp = nullptr;
+        uint32_t comp_len = 0;
+        const bool composing =
+            frame.root.text("composition", &comp, &comp_len) && comp_len > 0;
+        const char* raw = nullptr;
+        uint32_t raw_len = 0;
+        const bool has_raw =
+            frame.event.text("text", &raw, &raw_len) && raw_len == 1;
+        if ((is_key || is_text) && !strip_active && composing && has_raw) {
+            const char c = raw[0];
+            const bool alnum = (c >= 'a' && c <= 'z') ||
+                               (c >= 'A' && c <= 'Z') ||
+                               (c >= '0' && c <= '9');
+            const bool excluded =
+                c == '\'' || c == '.' ||
+                (c == ':' && comp_len > 0 && is_scheme(comp, comp_len));
+            bool v_operator = false;
+            if (comp_len > 0 && (comp[0] == 'v' || comp[0] == 'V')) {
+                switch (c) {
+                    case '+': case '-': case '*': case '/': case '%':
+                    case '^': case '(': case ')': case '.': case '=':
+                        v_operator = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            uint64_t modifiers = 0;
+            frame.event.uint("modifiers", &modifiers);
+            const bool shortcut = (modifiers & (1ull | 2ull | 8ull)) != 0;
+            const char* action = nullptr;
+            uint32_t action_len = 0;
+            span_text(
+                frame.workspace_value("plugin/pime-keymap-default/action"),
+                &action, &action_len);
+            if (!alnum && !excluded && !v_operator && !shortcut &&
+                action_len == 0 && c > 0x20 && c < 0x7F) {
+                return respond(out, cap, out_len, false, false, nullptr, 0,
+                               false, true);
+            }
+        }
+    }
+
+    const char* composition = nullptr;
+    uint32_t composition_len = 0;
+    const bool composing_body =
+        frame.root.text("composition", &composition, &composition_len) &&
+        composition_len > 0;
+    const char* strip_text = nullptr;
+    uint32_t strip_length = 0;
+    const bool strip_on =
+        frame.root.text("strip", &strip_text, &strip_length) && strip_length > 0;
+    if (strip_on)
+        return respond(out, cap, out_len, false, false, nullptr, 0, false);
+
     MapView state = MapView::of(frame.root.get("state"));
     bool quote_open = false;
     const bool has_quote = state.valid && state.boolean("quote_open", &quote_open);
@@ -176,6 +260,25 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
 
     const char input = raw[0];
+
+    if (composing_body) {
+        if (input == '\'' || input == '.')
+            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
+                           false);
+        if (input == ':' && is_scheme(composition, composition_len))
+            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
+                           false);
+        if (composition[0] == 'v' || composition[0] == 'V') {
+            switch (input) {
+                case '+': case '-': case '*': case '/': case '%': case '^':
+                case '(': case ')': case '.': case '=':
+                    return respond(out, cap, out_len, quote_open, has_quote,
+                                   nullptr, 0, false);
+                default:
+                    break;
+            }
+        }
+    }
 
     /* smart: the caret's neighbourhood decides; full: always convert. */
     const char* before = "";
