@@ -1,5 +1,17 @@
 # pime-public-plugin 进度
 
+更新：2026-12-04（剪贴板富功能，pime-clipboard 2.0.1）
+
+## 2026-12-04：剪贴板富功能
+
+用户要求对照 `_refs/DeskBox` 的剪贴板能力，补齐除 OCR、全局搜索合并、桌面
+格子之外的全部功能。实现分两层：宿主（pime-win）负责平台剪贴板读写的所有
+格式、字节缓存、WIC 图片/缩略图、写回 CF_HDROP/HTML/RTF、图片与富文本动作、
+按应用排除、热键、标题抓取；插件 `pime-clipboard` 负责有序历史、分类、过滤、
+备注/编辑、保留策略、敏感模式、批量操作与提交回执。两侧用 percent-encoded
+`k=v` 记录通信；`pime-core` 增加 `PIME_CLIPBOARD_COMMAND`（action 7）。
+`store_schema` 升到 2，旧的字符串/`{text,pinned}` 自动迁移。方案钉 2.0.1。
+
 更新：2026-11-28（单前驱 + 方案链记录）
 
 ## 环境与需求

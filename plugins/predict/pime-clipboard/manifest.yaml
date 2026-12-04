@@ -1,10 +1,10 @@
-description: 预测：记录剪贴板历史，Win+V 时以候选列出
+description: 预测：记录剪贴板历史（文本/富文本/图片/文件），Win+V 时以候选列出
 id: pime-clipboard
-version: 1.0.0
+version: 2.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
-store_schema: 1
+store_schema: 2
 runtime: lua
 role: predict
 # 默认直接前驱；包管理器导入时据此定位，方案链记录里的 after 优先。
@@ -15,17 +15,36 @@ entry: plugin.lua
 capabilities: [store.kv, output.emit]
 requires: []
 limits:
-  memory_mb: 8
-  instructions: 200000
-  time_ms: 5
-  state_kb: 4
+  memory_mb: 32
+  instructions: 10000000
+  time_ms: 80
+  state_kb: 64
   workspace_kb: 8
-  store_mb: 4
-  candidates_max: 128
-  max_frame_bytes: 65536
-budget: { sync_us: 40, async_ms: 20 }
+  store_mb: 16
+  candidates_max: 256
+  max_frame_bytes: 262144
+budget: { sync_us: 4000, async_ms: 20 }
 settings:
-  - { key: enabled, type: bool, default: true, label: 启用, description: 记录剪贴板并在 Win+V 时列出, scope: general, order: 90 }
-  - { key: max_items, type: int, default: 30, min: 5, max: 100, label: 历史条数, description: 保留的剪贴板条数, scope: general, order: 91 }
-  - { key: preview_chars, type: int, default: 32, min: 8, max: 120, label: 预览长度, description: 候选条上每条的显示字符数, scope: general, order: 92 }
-  - { key: max_chars, type: int, default: 4096, min: 64, max: 65536, label: 单条上限, description: 单条剪贴板内容的最大字节数, scope: general, order: 93 }
+  - { key: enabled, type: bool, default: true, label: 启用剪贴板历史, description: 记录剪贴板并在 Win+V 时列出；关闭后不记录也不弹出, scope: general, order: 90 }
+  - { key: paused, type: bool, default: false, label: 暂停记录, description: 暂停后仍可查看和粘贴已有记录, scope: general, order: 91 }
+  - { key: capture_text, type: bool, default: true, label: 记录文本与富文本, description: 记录纯文本、HTML/RTF 富文本、链接与颜色值, scope: general, order: 92 }
+  - { key: capture_images, type: bool, default: true, label: 记录图片与截图, description: 保存图片到本地缓存并生成缩略图, scope: general, order: 93 }
+  - { key: capture_files, type: bool, default: true, label: 记录文件与文件夹, description: 记录资源管理器中复制的文件列表，自动跳过剪切/移动, scope: general, order: 94 }
+  - { key: max_image_mb, type: int, default: 32, min: 1, max: 128, label: 单张图片上限（MB）, description: 超过此体积的图片直接跳过, scope: general, order: 95 }
+  - { key: max_items, type: int, default: 200, min: 5, max: 2000, label: 历史条数, description: 超出后淘汰最早的未固定条目, scope: general, order: 96 }
+  - { key: retention_days, type: int, default: 30, min: 0, max: 365, label: 保留天数, description: 0 表示永久保留；固定条目不受影响, scope: general, order: 97 }
+  - { key: preview_chars, type: int, default: 80, min: 8, max: 200, label: 预览长度, description: 候选条上每条的显示字符数, scope: general, order: 98 }
+  - { key: inline_chars, type: int, default: 2048, min: 128, max: 16384, label: 内联文本上限, description: 超过后正文外置到磁盘，仅预览可搜索, scope: general, order: 99 }
+  - { key: secret_mode, type: enum, default: mask, values: [mask, skip, none], value_labels: [预览脱敏, 不记录, 正常显示], label: 敏感凭据, description: 检测到 API 密钥、令牌或私钥时的处理方式, scope: general, order: 100 }
+  - { key: excluded_apps, type: string, default: "", label: 排除应用, description: 每行一个进程名或完整路径；来自这些应用的复制不记录, scope: general, order: 101 }
+  - { key: source_app, type: bool, default: true, label: 显示来源应用, description: 在条目上显示复制来源程序, scope: general, order: 102 }
+  - { key: move_to_top, type: bool, default: true, label: 复用后置顶, description: 再次粘贴某条旧记录时移到最上面, scope: general, order: 103 }
+  - { key: click_behavior, type: enum, default: copy_single_paste_double, values: [copy_single_paste_double, paste_single, copy_double, copy_single], value_labels: [单击复制/双击粘贴, 单击直接粘贴, 仅双击复制, 仅单击复制], label: 条目点击, description: 鼠标单/双击时的复制与粘贴行为，Shift 强制纯文本, scope: general, order: 104 }
+  - { key: density, type: enum, default: standard, values: [compact, standard, relaxed], value_labels: [紧凑单行, 标准双行, 舒展四行], label: 列表密度, description: 每条记录的预览行数与行高, scope: general, order: 105 }
+  - { key: tabs_images, type: bool, default: true, label: 显示图片页签, description: 关闭后图片仍会记录，只是不单独分类, scope: general, order: 106 }
+  - { key: tabs_links, type: bool, default: true, label: 显示链接页签, description: 关闭后链接并入文本分类, scope: general, order: 107 }
+  - { key: tabs_files, type: bool, default: true, label: 显示文件页签, description: 关闭后文件仍记录，只是不单独分类, scope: general, order: 108 }
+  - { key: tabs_pinned, type: bool, default: true, label: 显示收藏页签, description: 关闭后仍可用 Ctrl+P 固定条目, scope: general, order: 109 }
+  - { key: hotkey, type: enum, default: win_v, values: [win_v, alt_v, ctrl_alt_v, off], value_labels: [Win+V, Alt+V, Ctrl+Alt+V, 关闭], label: 呼出快捷键, description: Win+V 需要先释放资源管理器的热键；更换后立即生效, scope: general, order: 110 }
+  - { key: fetch_url_titles, type: bool, default: false, label: 获取链接标题, description: 在后台读取公开网页标题；含登录/签名参数的链接会被跳过, scope: general, order: 111 }
+  - { key: double_copy, type: enum, default: none, values: [none, pin], value_labels: [关闭, 双击 Ctrl+C 固定], label: 连续复制手势, description: 700 毫秒内连按两次 Ctrl+C 时固定刚复制的条目, scope: general, order: 112 }

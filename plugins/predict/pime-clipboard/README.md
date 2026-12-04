@@ -1,62 +1,66 @@
 # pime-clipboard
 
-`predict`（Lua）：剪贴板历史。
-
-宿主拥有平台剪贴板：它读取文本、监听变化，并在 Win+V 时投递 OPEN。
-插件只负责历史与候选——这是「插件就是一切」的落点：宿主不保存历史，
-也不决定列表内容。
+`predict`（Lua）：剪贴板历史。文本、HTML/RTF 富文本、图片与文件列表都进入历史；
+宿主负责平台剪贴板与字节缓存，插件负责顺序、分类、过滤、备注、保留策略与提交。
 
 ## 事件
 
 | `event.type` | `action` | 行为 |
 |---|---|---|
-| `clipboard` | 0 | 把 `text` 插入历史头部（去重、截断到 `max_items`） |
+| `clipboard` | 0 | UPDATE：`text` 是宿主投递的 `k=v` 记录（`op=add`），插入历史；不带记录前缀时按纯文本兼容 |
 | `clipboard` | 1 | OPEN：清空查询，输出全部 `show_candidates` |
-| `clipboard` | 2 | CLOSE：清 `state.open` / 查询，输出 `hide_candidates` |
-| `clipboard` | 3 | SEARCH：`text` 是完整查询串，按它过滤后重发候选 |
-| `clipboard` | 4 | PIN：切换 `index` 条目的置顶，重发列表（置顶在前） |
-| `clipboard` | 5 | DELETE：删除 `index` 条目，重发列表 |
-| `clipboard` | 6 | FILTER：切换页签（0 全部 / 1 文本 / 2 链接 / 3 文件 / 4 置顶） |
-| `candidate` | — | 按 `index` 提交**过滤后**列表里的完整原文 |
-| `key` | — | PageUp/PageDown/Up/Down 重发过滤后的列表；Esc 关闭 |
+| `clipboard` | 2 | CLOSE：清空状态并隐藏 |
+| `clipboard` | 3 | SEARCH：`text` 是完整查询串，过滤后重发候选 |
+| `clipboard` | 4 | PIN：切换 `index` 条目置顶 |
+| `clipboard` | 5 | DELETE：删除 `index` 条目 |
+| `clipboard` | 6 | FILTER：0 全部 / 1 文本 / 2 图片 / 3 链接 / 4 文件 / 5 收藏 |
+| `clipboard` | 7 | COMMAND：`text` 是 `k=v` 记录，`op` 为 `note`/`edit`/`used`/`batch`/`clear_unpinned`/`set_title`/`import`/`refresh` 等 |
+| `candidate` | — | 按 `index` 提交；纯文本提交原文，富文本/图片/文件提交带回执的记录，由宿主写回剪贴板 |
+| `key` | — | PageUp/PageDown/Up/Down 重发列表；Esc 关闭 |
 | `text` / `reset` | — | 结束列表 |
 
-输入即过滤：宿主在面板打开时把字母/标点追加进查询、Backspace 删除、
-Esc 先清查询再关闭；数字/空格/回车仍是选词键。没有匹配时输出一条
-「没有匹配的剪贴板内容」占位候选，面板保持打开。置顶条目排在前面，
-候选 `label` 为 `★`；面板用页签按类型过滤。
+候选的 `text` 是预览（按 `preview_chars` 截断），`comment` 是类型标签，
+`label` 是给宿主的原样记录（`id/kind/sub/pinned/image_file/...`）。宿主据此绘制
+缩略图、颜色块、来源应用与时间，并执行复制/粘贴、打开链接、另存图片等动作。
 
-候选的 `text` 只是单行预览（空白折叠、按 `preview_chars` 截断），提交时从
-历史里取完整原文。预览会带类型注释（网址/邮箱/颜色/路径/文件/代码）；像
-`sk-…`、`ghp_…`、`api_key=…` 这类高置信凭据显示为「敏感」并把中间打码，
-但提交的仍是完整原文。历史存在 core 的 AES-GCM `store.kv` 里。
+## 记录
 
-## Store
-
-`history` → JSON 文本（`[{ text, pinned }]`，最新在前；旧版的纯字符串数组
-在读取时自动转换）。`store.kv` 只收文本，所以列表用
-`pime.json.encode/decode` 编解码。`store_schema` 1。
+宿主投递的字段（percent-encoded）：`id kind sub text preview text_file html_file
+rtf_file files_file image_file thumb_file color app app_path note url url_title
+img_w img_h fc time bytes use pinned`。正文超过 `inline_chars` 时 `text` 为空，
+`text_file` 指向宿主缓存；历史里始终保存预览。图片/文件的实际字节在宿主缓存，
+插件只存相对路径，备份可整体搬移。
 
 ## Settings
 
 | key | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `enabled` | bool | true | 关闭后不记录、不出候选 |
-| `max_items` | int | 30 | 历史条数（5–100） |
-| `preview_chars` | int | 32 | 候选预览字符数 |
-| `max_chars` | int | 4096 | 单条最大字节数 |
+| `enabled` | bool | true | 关闭后不记录、不弹出 |
+| `paused` | bool | false | 暂停记录，仍可查看与粘贴 |
+| `capture_text` / `capture_images` / `capture_files` | bool | true | 采集类型 |
+| `max_image_mb` | int | 32 | 单张图片上限 |
+| `max_items` | int | 200 | 未固定条目上限 |
+| `retention_days` | int | 30 | 0 = 永久 |
+| `preview_chars` | int | 80 | 预览字符数 |
+| `inline_chars` | int | 2048 | 内联正文上限 |
+| `secret_mode` | enum | mask | `mask` / `skip` / `none` |
+| `excluded_apps` | string | "" | 每行一个进程名或路径（宿主执行） |
+| `source_app` | bool | true | 显示来源应用 |
+| `move_to_top` | bool | true | 复用后置顶 |
+| `click_behavior` | enum | copy_single_paste_double | 单击/双击行为 |
+| `density` | enum | standard | compact / standard / relaxed |
+| `tabs_images` / `tabs_links` / `tabs_files` / `tabs_pinned` | bool | true | 页签开关 |
+| `hotkey` | enum | win_v | win_v / alt_v / ctrl_alt_v / off |
+| `fetch_url_titles` | bool | false | 后台抓取网页标题 |
+| `double_copy` | enum | none | 700ms 内两次 Ctrl+C 时固定 |
 
-## 宿主契约
+## Store
 
-- 宿主读系统剪贴板并通过 `pime_core_clipboard(session, UPDATE, text)` 投递；
-  文件复制（`CF_HDROP`）按换行拼接路径作为文本；Cut（`DROPEFFECT_MOVE`）、
-  `ExcludeClipboardContentFromMonitorProcessing`、`Clipboard Viewer Ignore`、
-  `CanIncludeInClipboardHistory=0` 一律不采集；
-- OPEN/SEARCH/PIN/DELETE/FILTER 投递到当前会话；面板由引擎绘制，数字/空格/
-  回车/点击选词，↑↓ 移动、左右切页签、Del 删除、Ctrl+P 置顶、Esc 关闭；
-- Win+V 需要先关闭资源管理器自己的热键（`DisabledHotkeys` 加 `V` 并重启
-  资源管理器），否则 `RegisterHotKey` 返回 1409。
+`history` → JSON 数组；每条包含 `id/kind/sub/text/preview/text_file/html_file/
+rtf_file/files_file/image_file/thumb_file/color/app/app_path/note/url/url_title/
+img_w/img_h/file_count/time/bytes/use/pinned`。旧版的字符串数组和 `{text,pinned}`
+在读取时自动迁移。`store_schema` 2。
 
 ## 用例
 
-`tests/cases/`：记录两条 → 打开 → 搜索 → 按索引提交。
+`tests/cases/001-history.yaml`：记录两条 → 打开 → 搜索 → 按索引提交。
