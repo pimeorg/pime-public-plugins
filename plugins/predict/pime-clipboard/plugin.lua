@@ -70,16 +70,101 @@ local function preview(text)
   return line
 end
 
-local function list_command(history)
+-- Type-to-filter: case-insensitive substring match (UTF-8 bytes; Chinese is
+-- matched exactly, ASCII is folded).
+local function filtered(history, query)
+  local needle = string.lower(query or "")
+  local out = {}
+  for _, text in ipairs(history) do
+    if type(text) == "string" and
+       (needle == "" or string.find(string.lower(text), needle, 1, true)) then
+      out[#out + 1] = text
+    end
+  end
+  return out
+end
+
+local function looks_like_path(line)
+  return line:match("^[A-Za-z]:[\\/]") ~= nil or line:match("^\\\\") ~= nil
+end
+
+-- Short type tag shown next to the preview (DeskBox's text sub-kinds).
+local function classify(text)
+  local trimmed = text:match("^%s*(.-)%s*$") or text
+  if trimmed:match("^http://") or trimmed:match("^https://") or
+     trimmed:match("^www%.") then
+    return "网址"
+  end
+  if trimmed:match("^[%w%._%+%-]+@[%w%.%-]+%.[A-Za-z][A-Za-z]+$") then
+    return "邮箱"
+  end
+  if trimmed:match("^#%x%x%x$") or trimmed:match("^#%x%x%x%x%x%x$") or
+     trimmed:match("^#%x%x%x%x%x%x%x%x$") or trimmed:match("^rgb%(") or
+     trimmed:match("^rgba%(") or trimmed:match("^hsl%(") or
+     trimmed:match("^hsla%(") then
+    return "颜色"
+  end
+  local lines, paths = 0, 0
+  for line in text:gmatch("[^\n]+") do
+    lines = lines + 1
+    if looks_like_path(line) then paths = paths + 1 end
+  end
+  if lines > 0 and paths == lines then
+    return lines > 1 and "文件" or "路径"
+  end
+  if trimmed:match("^[A-Za-z]:[\\/]") or trimmed:match("^\\\\") then
+    return "路径"
+  end
+  if text:find("\n") and (text:find("{", 1, true) or text:find(";", 1, true) or
+                          text:find("=", 1, true)) then
+    return "代码"
+  end
+  return ""
+end
+
+-- Masks high-confidence tokens/labeled secrets in the preview. The full text
+-- stays in the store and is what gets committed.
+local function mask_secret(text)
+  local lower = string.lower(text)
+  local labeled = lower:find("api_key", 1, true) or
+                  lower:find("api-key", 1, true) or
+                  lower:find("access_token", 1, true) or
+                  lower:find("access-token", 1, true) or
+                  lower:find("client_secret", 1, true) or
+                  lower:find("secret_key", 1, true) or
+                  lower:find("authorization: bearer", 1, true)
+  local token = text:match("^%s*(sk%-[%w_%-]+)") or
+                text:match("^%s*(gh[pousr]_[%w_]+)") or
+                text:match("^%s*(xox[baprs]%-[%w%-]+)") or
+                text:match("^%s*(AKIA[0-9A-Z]+)") or
+                text:match("^%s*(eyJ[%w_%-]+%.[%w_%-]+%.[%w_%-]+)")
+  if not labeled and not token then return text, false end
+  local masked = text:gsub("[%w_%-%.~%+/=]{16,}", function(value)
+    return value:sub(1, 4) .. "…" .. value:sub(-3)
+  end)
+  return masked, true
+end
+
+local function list_command(history, query)
+  local list = filtered(history, query)
+  if #list == 0 then
+    if query and query ~= "" then
+      return { type = "show_candidates",
+               items = { { text = "没有匹配的剪贴板内容" } } }
+    end
+    return nil
+  end
   local items = {}
-  local count = #history
+  local count = #list
   if count > settings.max_items then count = settings.max_items end
   for i = 1, count do
-    local label = ""
-    if i <= 9 then label = tostring(i) end
-    local text = history[i]
-    if type(text) ~= "string" then text = "" end
-    items[i] = { text = preview(text), label = label }
+    local raw = list[i]
+    local masked, secret = mask_secret(raw)
+    local item = { text = preview(masked) }
+    if i <= 9 then item.label = tostring(i) end
+    local tag = secret and "敏感" or classify(raw)
+    if tag ~= "" then item.comment = tag end
+    items[i] = item
   end
   return { type = "show_candidates", items = items }
 end
@@ -117,6 +202,7 @@ function pime.process(input)
   if not settings.enabled then
     if state.open then
       state.open = false
+      state.query = ""
       local out = empty(state)
       out.commands = { { type = "hide_candidates" } }
       return out
@@ -130,15 +216,32 @@ function pime.process(input)
       remember(event.text)
       return empty(state)
     elseif action == 1 then
-      local history = load()
-      state.open = #history > 0
-      if not state.open then return empty(state) end
+      state.query = ""
+      local command = list_command(load(), "")
+      state.open = command ~= nil
+      if not command then return empty(state) end
       local out = empty(state)
       out.handled = true
-      out.commands = { list_command(history) }
+      out.commands = { command }
+      return out
+    elseif action == 3 then
+      -- The host owns the query: it sends the whole string on every edit.
+      state.query = event.text or ""
+      state.open = true
+      local command = list_command(load(), state.query)
+      local out = empty(state)
+      if command then
+        out.handled = true
+        out.commands = { command }
+      else
+        state.open = false
+        out.handled = true
+        out.commands = { { type = "hide_candidates" } }
+      end
       return out
     elseif action == 2 then
       state.open = false
+      state.query = ""
       local out = empty(state)
       out.handled = true
       out.commands = { { type = "hide_candidates" } }
@@ -150,13 +253,14 @@ function pime.process(input)
   if not state.open then return empty(state) end
 
   if event.type == "candidate" then
-    local history = load()
+    local list = filtered(load(), state.query)
     local index = event.index
     state.open = false
+    state.query = ""
     local out = empty(state)
     out.handled = true
-    if type(index) == "number" and history[index + 1] then
-      out.commands = { { type = "commit", text = history[index + 1] } }
+    if type(index) == "number" and list[index + 1] then
+      out.commands = { { type = "commit", text = list[index + 1] } }
     else
       out.commands = { { type = "hide_candidates" } }
     end
@@ -167,6 +271,7 @@ function pime.process(input)
     local keycode = event.keycode
     if keycode == 27 then  -- VK_ESCAPE
       state.open = false
+      state.query = ""
       local out = empty(state)
       out.handled = true
       out.commands = { { type = "hide_candidates" } }
@@ -175,26 +280,29 @@ function pime.process(input)
     if keycode == 33 or keycode == 34 or keycode == 38 or keycode == 40 then
       -- PageUp/PageDown/Up/Down: the engine pages the strip, so keep the list
       -- alive and hand it back for the new page.
-      local history = load()
-      if #history == 0 then
+      local command = list_command(load(), state.query)
+      if not command then
         state.open = false
+        state.query = ""
         local out = empty(state)
         out.commands = { { type = "hide_candidates" } }
         return out
       end
       local out = empty(state)
       out.handled = true
-      out.commands = { list_command(history) }
+      out.commands = { command }
       return out
     end
     -- Any other key belongs to the normal chain (typing starts a new
     -- composition); do not consume it.
     state.open = false
+    state.query = ""
     return empty(state)
   end
 
   if event.type == "text" or event.type == "reset" then
     state.open = false
+    state.query = ""
   end
   return empty(state)
 end

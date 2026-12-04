@@ -6,6 +6,8 @@
 按 Win+V 打开历史。
 
 - [x] 新插件 `pime-clipboard`（Lua，predict）：JSON 历史、单行预览、按索引提交原文
+- [x] 对齐 DeskBox 的可用部分：输入即过滤、网址/邮箱/颜色/路径/文件/代码标注、
+      敏感 token 预览打码；文件按路径文本记录；隐私格式与 Cut 不采集
 - [x] 8 个 Windows 方案链加入插件并重新装配 `dist/schemes`
 - [x] 宿主侧：监听剪贴板、隐藏会话记录、注册 Win+V、数字/空格/回车/点击选词
 - [x] `pime.exe --clipboard` 探针：UPDATE / OPEN / Select 输出正确

@@ -1,8 +1,8 @@
-name: clipboard-history-open-and-pick
+name: clipboard-history-search-and-pick
 steps:
-  - event: { type: clipboard, action: 0, text: "first" }
+  - event: { type: clipboard, action: 0, text: "alpha" }
     expect: { handled: false }
-  - event: { type: clipboard, action: 0, text: "second" }
+  - event: { type: clipboard, action: 0, text: "beta" }
     expect: { handled: false }
   - event: { type: clipboard, action: 1 }
     expect:
@@ -10,10 +10,17 @@ steps:
       commands:
         - type: show_candidates
           items:
-            - { text: second, label: "1" }
-            - { text: first, label: "2" }
-  - event: { type: candidate, index: 1 }
+            - { text: beta, label: "1" }
+            - { text: alpha, label: "2" }
+  - event: { type: clipboard, action: 3, text: "alp" }
     expect:
       handled: true
       commands:
-        - { type: commit, text: first }
+        - type: show_candidates
+          items:
+            - { text: alpha, label: "1" }
+  - event: { type: candidate, index: 0 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: alpha }

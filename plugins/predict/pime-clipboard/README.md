@@ -11,14 +11,21 @@
 | `event.type` | `action` | 行为 |
 |---|---|---|
 | `clipboard` | 0 | 把 `text` 插入历史头部（去重、截断到 `max_items`） |
-| `clipboard` | 1 | OPEN：输出 `show_candidates`，`state.open = true` |
-| `clipboard` | 2 | CLOSE：清 `state.open`，输出 `hide_candidates` |
-| `candidate` | — | 按 `index` 提交对应历史条目（完整原文） |
-| `key` | — | Esc 关闭；PageUp/PageDown/Up/Down 重发列表；其他键让给链 |
+| `clipboard` | 1 | OPEN：清空查询，输出全部 `show_candidates` |
+| `clipboard` | 2 | CLOSE：清 `state.open` / 查询，输出 `hide_candidates` |
+| `clipboard` | 3 | SEARCH：`text` 是完整查询串，按它过滤后重发候选 |
+| `candidate` | — | 按 `index` 提交**过滤后**列表里的完整原文 |
+| `key` | — | PageUp/PageDown/Up/Down 重发过滤后的列表；Esc 关闭 |
 | `text` / `reset` | — | 结束列表 |
 
-候选的 `text` 只是单行预览（空白折叠、按 `preview_chars` 截断），
-提交时从历史里取完整原文，因此长文本不会被候选条截断。
+输入即过滤：宿主在列表打开时把字母/标点追加进查询、Backspace 删除、
+Esc 先清查询再关闭；数字/空格/回车仍是选词键。没有匹配时输出一条
+「没有匹配的剪贴板内容」占位候选，列表保持打开。
+
+候选的 `text` 只是单行预览（空白折叠、按 `preview_chars` 截断），提交时从
+历史里取完整原文。预览会带类型注释（网址/邮箱/颜色/路径/文件/代码）；像
+`sk-…`、`ghp_…`、`api_key=…` 这类高置信凭据显示为「敏感」并把中间打码，
+但提交的仍是完整原文。历史存在 core 的 AES-GCM `store.kv` 里。
 
 ## Store
 
@@ -37,7 +44,10 @@
 ## 宿主契约
 
 - 宿主读系统剪贴板并通过 `pime_core_clipboard(session, UPDATE, text)` 投递；
-- OPEN 在用户按键时投递到当前会话；候选由引擎按数字/空格/回车/点击选词；
+  文件复制（`CF_HDROP`）按换行拼接路径作为文本；Cut（`DROPEFFECT_MOVE`）、
+  `ExcludeClipboardContentFromMonitorProcessing`、`Clipboard Viewer Ignore`、
+  `CanIncludeInClipboardHistory=0` 一律不采集；
+- OPEN/SEARCH 投递到当前会话；候选由引擎按数字/空格/回车/点击选词；
 - Win+V 需要先关闭资源管理器自己的热键（`DisabledHotkeys` 加 `V` 并重启
   资源管理器），否则 `RegisterHotKey` 返回 1409。
 
