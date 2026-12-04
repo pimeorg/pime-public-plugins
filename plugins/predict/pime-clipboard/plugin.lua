@@ -2,12 +2,15 @@
 --
 -- The host owns the platform clipboard: it dispatches
 --   { type = "clipboard", action = 0, text = "..." }  -- a copy landed
---   { type = "clipboard", action = 1 }                -- user pressed Win+V
+--   { type = "clipboard", action = 1 }                -- open the panel
 --   { type = "clipboard", action = 2 }                -- dismiss
--- The plugin appends to its KV history and turns OPEN into candidates. The
--- candidate text is only a single-line preview; the full entry is committed
--- when the host reports the pick by index (the engine resolves digits, space,
--- Enter and clicks to that index).
+--   { type = "clipboard", action = 3, text = "..." }  -- search query
+--   { type = "clipboard", action = 4, index = n }     -- pin/unpin
+--   { type = "clipboard", action = 5, index = n }     -- delete
+--   { type = "clipboard", action = 6, filter = n }    -- switch tab
+-- The plugin appends to its KV history and turns OPEN/SEARCH/FILTER/PIN/DELETE
+-- into candidates. The candidate text is a single-line preview; the full entry
+-- is committed when the host reports the pick by index.
 
 local settings = {
   enabled = true,
@@ -31,12 +34,21 @@ local function truncate(text, limit)
   return text:sub(1, cut)
 end
 
--- The store only carries text, so the list travels as JSON.
+-- The store only carries text, so the list travels as JSON. Entries are
+-- { text = string, pinned = bool }; a bare string is an older entry.
 local function load()
   local raw = pime.store.get(KEY)
   if type(raw) ~= "string" or raw == "" then return {} end
-  local history = pime.json.decode(raw)
-  if type(history) ~= "table" then return {} end
+  local decoded = pime.json.decode(raw)
+  if type(decoded) ~= "table" then return {} end
+  local history = {}
+  for _, item in ipairs(decoded) do
+    if type(item) == "string" then
+      history[#history + 1] = { text = item, pinned = false }
+    elseif type(item) == "table" and type(item.text) == "string" then
+      history[#history + 1] = { text = item.text, pinned = item.pinned == true }
+    end
+  end
   return history
 end
 
@@ -49,39 +61,19 @@ local function remember(text)
   if type(text) ~= "string" or text == "" then return end
   if #text > settings.max_chars then text = truncate(text, settings.max_chars) end
   local history = load()
+  local was_pinned = false
   local kept = {}
-  for _, item in ipairs(history) do
-    if type(item) == "string" and item ~= text and
-       #kept < settings.max_items - 1 then
-      kept[#kept + 1] = item
+  local unpinned = 0
+  for _, entry in ipairs(history) do
+    if entry.text == text then
+      was_pinned = entry.pinned
+    elseif entry.pinned or unpinned < settings.max_items - 1 then
+      kept[#kept + 1] = entry
+      if not entry.pinned then unpinned = unpinned + 1 end
     end
   end
-  table.insert(kept, 1, text)
+  table.insert(kept, 1, { text = text, pinned = was_pinned })
   save(kept)
-end
-
-local function preview(text)
-  local line = text:gsub("%s+", " ")
-  line = line:gsub("^%s+", ""):gsub("%s+$", "")
-  if #line > settings.preview_chars then
-    line = truncate(line, settings.preview_chars) .. "…"
-  end
-  if line == "" then line = "（空白）" end
-  return line
-end
-
--- Type-to-filter: case-insensitive substring match (UTF-8 bytes; Chinese is
--- matched exactly, ASCII is folded).
-local function filtered(history, query)
-  local needle = string.lower(query or "")
-  local out = {}
-  for _, text in ipairs(history) do
-    if type(text) == "string" and
-       (needle == "" or string.find(string.lower(text), needle, 1, true)) then
-      out[#out + 1] = text
-    end
-  end
-  return out
 end
 
 local function looks_like_path(line)
@@ -122,6 +114,13 @@ local function classify(text)
   return ""
 end
 
+local function kind_of(text)
+  local tag = classify(text)
+  if tag == "网址" then return "url" end
+  if tag == "路径" or tag == "文件" then return "file" end
+  return "text"
+end
+
 -- Masks high-confidence tokens/labeled secrets in the preview. The full text
 -- stays in the store and is what gets committed.
 local function mask_secret(text)
@@ -145,25 +144,60 @@ local function mask_secret(text)
   return masked, true
 end
 
-local function list_command(history, query)
-  local list = filtered(history, query)
-  if #list == 0 then
-    if query and query ~= "" then
-      return { type = "show_candidates",
-               items = { { text = "没有匹配的剪贴板内容" } } }
+local function preview(text)
+  local line = text:gsub("%s+", " ")
+  line = line:gsub("^%s+", ""):gsub("%s+$", "")
+  if #line > settings.preview_chars then
+    line = truncate(line, settings.preview_chars) .. "…"
+  end
+  if line == "" then line = "（空白）" end
+  return line
+end
+
+-- Filter tabs: 0 all, 1 text, 2 links, 3 files, 4 pinned. Pinned entries are
+-- listed first, preserving recency inside each group.
+local function filtered(history, query, filter)
+  local needle = string.lower(query or "")
+  local pinned, rest = {}, {}
+  for _, entry in ipairs(history) do
+    local text = entry.text
+    local matches = needle == "" or
+                    string.find(string.lower(text), needle, 1, true)
+    if matches and filter == 4 then matches = entry.pinned end
+    if matches and filter == 1 then matches = kind_of(text) == "text" end
+    if matches and filter == 2 then matches = kind_of(text) == "url" end
+    if matches and filter == 3 then matches = kind_of(text) == "file" end
+    if matches then
+      if entry.pinned then pinned[#pinned + 1] = entry
+      else rest[#rest + 1] = entry end
     end
-    return nil
+  end
+  for _, entry in ipairs(rest) do pinned[#pinned + 1] = entry end
+  return pinned
+end
+
+local function placeholder(query, filter)
+  if query and query ~= "" then return "没有匹配的剪贴板内容" end
+  if filter and filter ~= 0 then return "这个分类还没有内容" end
+  return "剪贴板是空的"
+end
+
+local function list_command(history, query, filter)
+  local list = filtered(history, query, filter)
+  if #list == 0 then
+    return { type = "show_candidates",
+             items = { { text = placeholder(query, filter) } } }
   end
   local items = {}
   local count = #list
   if count > settings.max_items then count = settings.max_items end
   for i = 1, count do
-    local raw = list[i]
-    local masked, secret = mask_secret(raw)
+    local entry = list[i]
+    local masked, secret = mask_secret(entry.text)
     local item = { text = preview(masked) }
-    if i <= 9 then item.label = tostring(i) end
-    local tag = secret and "敏感" or classify(raw)
+    local tag = secret and "敏感" or classify(entry.text)
     if tag ~= "" then item.comment = tag end
+    if entry.pinned then item.label = "★" end
     items[i] = item
   end
   return { type = "show_candidates", items = items }
@@ -217,7 +251,8 @@ function pime.process(input)
       return empty(state)
     elseif action == 1 then
       state.query = ""
-      local command = list_command(load(), "")
+      state.filter = 0
+      local command = list_command(load(), "", 0)
       state.open = command ~= nil
       if not command then return empty(state) end
       local out = empty(state)
@@ -228,20 +263,43 @@ function pime.process(input)
       -- The host owns the query: it sends the whole string on every edit.
       state.query = event.text or ""
       state.open = true
-      local command = list_command(load(), state.query)
       local out = empty(state)
-      if command then
-        out.handled = true
-        out.commands = { command }
-      else
-        state.open = false
-        out.handled = true
-        out.commands = { { type = "hide_candidates" } }
+      out.handled = true
+      out.commands = { list_command(load(), state.query, state.filter) or
+                       { type = "hide_candidates" } }
+      return out
+    elseif action == 4 or action == 5 then
+      local history = load()
+      local list = filtered(history, state.query, state.filter)
+      local entry = list[(event.index or 0) + 1]
+      if entry then
+        if action == 4 then
+          entry.pinned = not entry.pinned
+        else
+          for i = #history, 1, -1 do
+            if history[i] == entry then table.remove(history, i) end
+          end
+        end
+        save(history)
       end
+      state.open = true
+      local out = empty(state)
+      out.handled = true
+      out.commands = { list_command(load(), state.query, state.filter) or
+                       { type = "hide_candidates" } }
+      return out
+    elseif action == 6 then
+      state.filter = event.filter or 0
+      state.open = true
+      local out = empty(state)
+      out.handled = true
+      out.commands = { list_command(load(), state.query, state.filter) or
+                       { type = "hide_candidates" } }
       return out
     elseif action == 2 then
       state.open = false
       state.query = ""
+      state.filter = 0
       local out = empty(state)
       out.handled = true
       out.commands = { { type = "hide_candidates" } }
@@ -253,14 +311,15 @@ function pime.process(input)
   if not state.open then return empty(state) end
 
   if event.type == "candidate" then
-    local list = filtered(load(), state.query)
+    local list = filtered(load(), state.query, state.filter)
     local index = event.index
     state.open = false
     state.query = ""
+    state.filter = 0
     local out = empty(state)
     out.handled = true
     if type(index) == "number" and list[index + 1] then
-      out.commands = { { type = "commit", text = list[index + 1] } }
+      out.commands = { { type = "commit", text = list[index + 1].text } }
     else
       out.commands = { { type = "hide_candidates" } }
     end
@@ -272,15 +331,16 @@ function pime.process(input)
     if keycode == 27 then  -- VK_ESCAPE
       state.open = false
       state.query = ""
+      state.filter = 0
       local out = empty(state)
       out.handled = true
       out.commands = { { type = "hide_candidates" } }
       return out
     end
     if keycode == 33 or keycode == 34 or keycode == 38 or keycode == 40 then
-      -- PageUp/PageDown/Up/Down: the engine pages the strip, so keep the list
-      -- alive and hand it back for the new page.
-      local command = list_command(load(), state.query)
+      -- PageUp/PageDown/Up/Down: the engine moves the panel selection or
+      -- pages, so hand the filtered list back.
+      local command = list_command(load(), state.query, state.filter)
       if not command then
         state.open = false
         state.query = ""
@@ -297,12 +357,14 @@ function pime.process(input)
     -- composition); do not consume it.
     state.open = false
     state.query = ""
+    state.filter = 0
     return empty(state)
   end
 
   if event.type == "text" or event.type == "reset" then
     state.open = false
     state.query = ""
+    state.filter = 0
   end
   return empty(state)
 end
