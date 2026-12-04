@@ -747,6 +747,144 @@ void mark_type_name(uint8_t type, const char** name) {
     }
 }
 
+
+constexpr uint32_t kMaxUrl = 1024;
+
+/* URL mode: the address lives in the candidate strip, not the document. The
+ * engine sets PIME_KEY_LITERAL on keys while this state is active, so the
+ * punctuation plugin leaves them alone; this plugin owns the whole address
+ * (start with "." or "scheme:", edit with Backspace, commit on Space/Enter). */
+bool load_url(const Frame& frame, char* url, uint32_t* url_len, bool* active) {
+    *url_len = 0;
+    *active = false;
+    MapView state = MapView::of(frame.root.get("state"));
+    if (!state.valid) return false;
+    bool flag = false;
+    if (!state.boolean("uact", &flag) || !flag) return false;
+    const char* text = nullptr;
+    uint32_t n = 0;
+    if (state.text("url", &text, &n) && text && n) {
+        if (n > kMaxUrl) n = kMaxUrl;
+        for (uint32_t i = 0; i < n; ++i) url[i] = text[i];
+        *url_len = n;
+    }
+    *active = true;
+    return true;
+}
+
+void pop_utf8(char* url, uint32_t* len) {
+    if (*len == 0) return;
+    uint32_t i = *len - 1;
+    while (i > 0 && (static_cast<unsigned char>(url[i]) & 0xC0) == 0x80) --i;
+    *len = i;
+}
+
+bool is_scheme_buffer(const char* buffer, uint32_t len) {
+    return text_is(buffer, len, "http") || text_is(buffer, len, "https") ||
+           text_is(buffer, len, "ftp") || text_is(buffer, len, "ftps") ||
+           text_is(buffer, len, "file");
+}
+
+bool url_terminator(const char* action, uint32_t len) {
+    return text_is(action, len, "enter") || text_is(action, len, "space") ||
+           text_is(action, len, "tab") || text_is(action, len, "left") ||
+           text_is(action, len, "right") || text_is(action, len, "up") ||
+           text_is(action, len, "down") || text_is(action, len, "home") ||
+           text_is(action, len, "end") || text_is(action, len, "pageup") ||
+           text_is(action, len, "pagedown") || text_is(action, len, "delete");
+}
+
+pime_status respond_url(uint8_t* out, uint32_t cap, uint32_t* out_len,
+                        const char* url, uint32_t len, bool active,
+                        bool handled, bool commit, bool strip,
+                        bool clear_composition) {
+    const uint32_t cmd_count =
+        (commit ? 1u : 0u) + (strip ? 1u : 0u) +
+        (clear_composition ? 1u : 0u);
+    Writer w(out, cap);
+    w.map(4);
+    w.key("state");
+    w.map(4);
+    w.key("buf");
+    w.text("", 0);
+    w.key("cur");
+    w.u64(0);
+    w.key("uact");
+    w.boolean(active);
+    w.key("url");
+    w.text(url, active ? len : 0);
+    w.key("workspace");
+    w.map(0);
+    w.key("handled");
+    w.boolean(handled);
+    w.key("commands");
+    w.array(cmd_count);
+    if (commit) cmd_commit(w, url, len);
+    if (strip) cmd_strip(w, active ? url : "", active ? len : 0);
+    if (clear_composition) cmd_set_composition(w, "", 0, 0);
+    *out_len = w.size();
+    return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
+}
+
+pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
+                        uint32_t* out_len, char* url, uint32_t len) {
+    const char* type = nullptr;
+    uint32_t type_len = 0;
+    const bool has_type = frame.event.text("type", &type, &type_len);
+    if (has_type && text_is(type, type_len, "reset")) {
+        return respond_url(out, cap, out_len, url, 0, false, true, false, true,
+                           true);
+    }
+    if (has_type && text_is(type, type_len, "focus")) {
+        bool focused = true;
+        frame.event.boolean("focused", &focused);
+        if (!focused) {
+            /* Losing focus commits the address, matching a preedit commit. */
+            return respond_url(out, cap, out_len, url, len, false, false, true,
+                               true, false);
+        }
+        return respond_url(out, cap, out_len, url, len, true, false, false,
+                           false, false);
+    }
+    const bool is_key = has_type && text_is(type, type_len, "key");
+    const bool is_text = has_type && text_is(type, type_len, "text");
+    if (!is_key && !is_text)
+        return respond_url(out, cap, out_len, url, len, true, false, false,
+                           false, false);
+
+    const char* action = nullptr;
+    uint32_t action_len = 0;
+    span_text(frame.workspace_value("plugin/pime-keymap-default/action"),
+              &action, &action_len);
+    if (text_is(action, action_len, "escape")) {
+        return respond_url(out, cap, out_len, url, 0, false, true, false, true,
+                           false);
+    }
+    if (text_is(action, action_len, "backspace")) {
+        pop_utf8(url, &len);
+        return respond_url(out, cap, out_len, url, len, len > 0, true, false,
+                           true, false);
+    }
+    if (url_terminator(action, action_len)) {
+        /* Commit the address, then let the key itself reach the app. */
+        return respond_url(out, cap, out_len, url, len, false, false, true,
+                           true, false);
+    }
+    const char* text = nullptr;
+    uint32_t text_len = 0;
+    if (frame.event.text("text", &text, &text_len) && text_len > 0 &&
+        static_cast<unsigned char>(text[0]) >= 0x20 &&
+        static_cast<unsigned char>(text[0]) != 0x7F) {
+        for (uint32_t i = 0; i < text_len && len < kMaxUrl; ++i)
+            url[len++] = text[i];
+        return respond_url(out, cap, out_len, url, len, true, true, false, true,
+                           false);
+    }
+    /* A key that is not part of the address: keep the strip and pass it on. */
+    return respond_url(out, cap, out_len, url, len, true, false, false, false,
+                       false);
+}
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, uint32_t cursor,
                     const char* original, uint32_t original_len,
@@ -914,6 +1052,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
+    char url[kMaxUrl];
+    uint32_t url_len = 0;
+    bool url_active = false;
+    if (load_url(frame, url, &url_len, &url_active))
+        return process_url(frame, out, cap, out_len, url, url_len);
+
     char buffer[kMaxBuffer];
     uint32_t len = load_buffer(frame, buffer);
     uint32_t cursor = load_cursor(frame, len);
@@ -946,6 +1090,25 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (is_candidate) {
         commit_phase = true;
     } else if (is_key || is_text) {
+        /* Uncommitted pinyin followed by "." (or a scheme name followed by
+         * ":") is an address, not a sentence: move it into the strip. */
+        if (len > 0 && buffer[0] != 'v' && buffer[0] != 'V') {
+            const char* typed = nullptr;
+            uint32_t typed_len = 0;
+            if (frame.event.text("text", &typed, &typed_len) &&
+                typed_len == 1) {
+                const char first = typed[0];
+                if (first == '.' ||
+                    (first == ':' && is_scheme_buffer(buffer, len))) {
+                    uint32_t out_len_url = 0;
+                    for (uint32_t i = 0; i < len && out_len_url < kMaxUrl; ++i)
+                        url[out_len_url++] = buffer[i];
+                    if (out_len_url < kMaxUrl) url[out_len_url++] = first;
+                    return respond_url(out, cap, out_len, url, out_len_url,
+                                       true, true, false, true, true);
+                }
+            }
+        }
         if (text_is(action, action_len, "backspace")) {
             if (erase_at(buffer, &len, &cursor, true)) handled = true;
         } else if (text_is(action, action_len, "delete")) {

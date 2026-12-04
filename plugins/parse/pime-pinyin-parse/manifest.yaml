@@ -1,9 +1,9 @@
-description: 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正与预编辑
+description: 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑与网址模式
 id: pime-pinyin-parse
-version: 1.4.0
+version: 1.5.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
-state_schema: 2
+state_schema: 3
 store_schema: 1
 runtime: wasm
 role: parse

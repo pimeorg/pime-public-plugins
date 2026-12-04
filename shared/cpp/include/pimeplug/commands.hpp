@@ -29,6 +29,16 @@ inline void cmd_set_composition(Writer& w, const char* text, uint32_t len,
     w.u64(cursor);
 }
 
+/* A plugin-owned text strip drawn outside the document (URL mode). An empty
+ * text hides it. */
+inline void cmd_strip(Writer& w, const char* text, uint32_t len) {
+    w.map(2);
+    w.key("type");
+    w.text("strip");
+    w.key("text");
+    w.text(text, len);
+}
+
 inline void cmd_hide_candidates(Writer& w) {
     w.map(1);
     w.key("type");
