@@ -20,6 +20,13 @@ Merge rules:
 
     python tools/pinyin_merge --base data/pinyin/pinyin.dict \
         --extra data/pinyin/extra.txt --out data/pinyin/pinyin.dict
+
+The full dictionary also gets a sparse index for the translator's on-demand
+lookup (`--index-out`):
+
+    python tools/pinyin_merge --base data/pinyin/pinyin.full.dict \
+        --extra data/pinyin/extra.txt --out data/pinyin/pinyin.full.dict \
+        --index-out data/pinyin/pinyin.full.idx
 """
 
 from __future__ import annotations
@@ -27,8 +34,16 @@ from __future__ import annotations
 import argparse
 import io
 import re
+import struct
 import sys
 from pathlib import Path
+
+# Sparse index for pime-pinyin-translate. Keep these in sync with
+# plugins/translate/pime-pinyin-translate/src/plugin.cpp.
+INDEX_BLOCK = 4096
+INDEX_KEY = 64
+INDEX_RECORD = 72  # offset(4) + key_len(1) + key[64] + padding(3)
+INDEX_MAX = 16384
 
 ROOT = Path(__file__).resolve().parents[1]
 _HAN = re.compile(r"^[㐀-鿿豈-﫿]+$")
@@ -75,11 +90,58 @@ def validate(key: str, word: str, syllables: set[str], where: str) -> None:
             raise SystemExit(f"{where}: unknown syllable {part!r}")
 
 
+def write_index(dictionary: Path, index: Path) -> int:
+    """Write the sparse full-list index consumed by pime-pinyin-translate.
+
+    One record per 4 KB block: offset and key of the first data line at or
+    after that block boundary. The plugin binary-searches these records, reads
+    the matching block, and never maps the 45 MB dictionary itself.
+    """
+    data = dictionary.read_bytes()
+    records: list[tuple[int, bytes]] = []
+    next_block = 0
+    pos = 0
+    length = len(data)
+    while pos < length:
+        end = pos
+        while end < length and data[end] not in (10, 13):
+            end += 1
+        line = data[pos:end]
+        if line and line[0] != 35:  # '#'
+            key = line.split(b"\t", 1)[0]
+            while next_block * INDEX_BLOCK <= pos:
+                records.append((pos, key))
+                next_block += 1
+                if len(records) > INDEX_MAX:
+                    raise SystemExit(
+                        f"{dictionary}: index needs more than {INDEX_MAX} blocks")
+        pos = end
+        while pos < length and data[pos] in (10, 13):
+            pos += 1
+
+    if not records:
+        raise SystemExit(f"{dictionary}: no data lines")
+
+    index.parent.mkdir(parents=True, exist_ok=True)
+    with io.open(index, "wb") as handle:
+        handle.write(b"PFI1")
+        handle.write(struct.pack("<III", INDEX_BLOCK, len(records), INDEX_RECORD))
+        for offset, key in records:
+            key = key[:INDEX_KEY]
+            handle.write(struct.pack("<I", offset))
+            handle.write(bytes([len(key)]))
+            handle.write(key.ljust(INDEX_KEY, b"\0"))
+            handle.write(b"\0\0\0")
+    return len(records)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, type=Path)
     parser.add_argument("--extra", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--index-out", type=Path, default=None,
+                        help="write the sparse index used by the full-list lookup")
     parser.add_argument("--syllable-source", type=Path,
                         default=ROOT / "shared/cpp/include/pimeplug/pinyin.hpp")
     args = parser.parse_args()
@@ -120,6 +182,9 @@ def main() -> int:
 
     print(f"pinyin_merge: base={base_count} added={added} updated={updated} "
           f"total={len(ordered)} -> {args.out}")
+    if args.index_out is not None:
+        blocks = write_index(args.out, args.index_out)
+        print(f"pinyin_merge: index {blocks} blocks -> {args.index_out}")
     return 0
 
 

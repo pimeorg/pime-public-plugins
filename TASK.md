@@ -1,5 +1,21 @@
 # TASK
 
+## 本轮：全量词表按需读取（2026-12-05）
+
+环境：Windows 11 / pime-core + pime-win。用户要求只做内存优化第 1 项：
+`pinyin.full.dict` 不再整块映射进 WASM 线性内存，改为 `asset.open/read(offset)`
+按需读取，降低引擎内存占用。
+
+- [x] 新增 `pinyin.full.idx` 稀疏索引：每 4 KB 块记录首行偏移与读音键，
+      11,526 条 / 829,888 字节
+- [x] `tools/pinyin_merge --index-out` 随全量词表生成索引，格式与插件一致
+- [x] `pime-pinyin-translate` 1.7.3：索引内存二分 + 单块 `asset.read` +
+      滑动窗口；命中行复制到每次 compose 复位的静态 arena
+- [x] `memory_mb` 96 → 16；全量词表 47 MB 不再进入 guest 线性内存
+- [x] 5 个 Windows 方案包版本钉、拼音/双拼链锁重新生成
+- [x] native 用例 39/39；三种基准场景输出逐字节一致
+- [x] README / CHANGELOG / SOURCES / tools 文档同步
+
 ## 本轮：剪贴板富功能对齐 DeskBox（2026-12-04）
 
 环境：Windows 11 / pime-core + pime-win。用户要求对照 `_refs/DeskBox` 的剪贴板

@@ -47,8 +47,14 @@ constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
 /* Complete rime-wanxiang word list (1.6M entries). It is not walked entry by
  * entry: only exact, complete-syllable readings are looked up in it, so the
  * rare words the compact lattice skips are still reachable at full pinyin.
- * Loaded by pointer (asset.map) into host-provided linear memory, not copied
- * into a static buffer. */
+ * The file stays on disk: a small sparse index (one key per 4 KB block) finds
+ * the block, one window read pulls it in, and only the matching lines are
+ * copied into the per-compose arena below. 45 MB never enters linear memory. */
+constexpr uint32_t kFullBlock = 4 * 1024;
+constexpr uint32_t kFullWindow = kFullBlock + 512;
+constexpr uint32_t kFullIndexMax = 16384;
+constexpr uint32_t kFullIndexKey = 64;
+constexpr uint32_t kFullIndexRecord = 72; /* offset + key_len + key[64], padded */
 /* "全部" asks for every candidate the dictionary can offer. The beam below
  * only keeps its best kBeam paths, so full-input dictionary matches are also
  * recorded separately; this is the ceiling for that list (and for the
@@ -92,10 +98,42 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_dict[kDictBytes];
 uint32_t g_dict_len = 0;
 bool g_dict_loaded = false;
-const uint8_t* g_full = nullptr;
+AssetHandle g_full_asset;
 uint32_t g_full_len = 0;
 uint32_t g_full_body = 0;
 bool g_full_loaded = false;
+/* Sliding window over pinyin.full.dict. Only this much of the 45 MB file is
+ * ever resident; every line the search touches is parsed out of the window. */
+uint8_t g_full_win[kFullWindow + 128];
+uint32_t g_full_win_off = 0;
+uint32_t g_full_win_len = 0;
+
+/* Sparse index over the full list: the first data line at or after every
+ * kFullBlock boundary. Generated with the dictionary (tools/pinyin_merge
+ * --index-out) so the plugin never streams the 45 MB file at startup. */
+struct FullBlock {
+    uint32_t offset;
+    uint8_t key_len;
+    char key[kFullIndexKey];
+};
+static_assert(sizeof(FullBlock) == kFullIndexRecord,
+              "index record layout must match tools/pinyin_merge");
+
+struct FullIndexHeader {
+    char magic[4];
+    uint32_t block;
+    uint32_t count;
+    uint32_t record;
+};
+static_assert(sizeof(FullIndexHeader) == 16,
+              "index header layout must match tools/pinyin_merge");
+
+alignas(8) uint8_t g_full_index[kFullIndexMax * kFullIndexRecord + 64];
+uint32_t g_full_block_count = 0;
+
+FullBlock* full_blocks() {
+    return reinterpret_cast<FullBlock*>(g_full_index);
+}
 bool g_fuzzy = true;
 bool g_english_passthrough = true;
 uint32_t g_max_candidates = 4096;
@@ -270,6 +308,11 @@ int32_t g_direct_best = 0;
  * full list get their own stable slots here for the rest of the call. */
 Entry g_exact_direct[kDirectPool];
 uint32_t g_exact_direct_count = 0;
+/* The full-list window is reused by the next lookup, so a matched line's key
+ * and text are copied here before the edge/direct tables keep the pointer.
+ * Max line length in the shipped list is 67 bytes, well under kPathBytes. */
+char g_exact_text[kDirectPool][kPathBytes];
+uint32_t g_exact_text_count = 0;
 
 char g_input[kMaxInputBytes];
 uint32_t g_input_len = 0;
@@ -666,16 +709,58 @@ void apply_context_lm(Candidate* list, uint32_t count) {
  * syllables and fuzzy spellings, where its smaller index is what makes the
  * per-keystroke scan affordable. */
 
-bool full_line(uint32_t pos, const char** key, uint32_t* key_len,
-               const char** text, uint32_t* text_len, uint32_t* freq,
-               uint32_t* next) {
-    const char* data = reinterpret_cast<const char*>(g_full);
+struct FullLine {
+    const char* key;
+    const char* text;
+    uint32_t key_len;
+    uint32_t text_len;
+    uint32_t freq;
+    uint32_t start;
+    uint32_t next;
+};
+
+/* Serves a range from the sliding window, reloading it when the requested
+ * bytes are not already inside. The pointer is only valid until the next
+ * full_read/full_line; callers copy anything that must outlive it. */
+bool full_read(uint32_t off, uint32_t len, const uint8_t** out,
+               uint32_t* out_len) {
+    if (!g_full_asset.valid() || off >= g_full_len || len == 0) return false;
+    if (len > g_full_len - off) len = g_full_len - off;
+    if (!(off >= g_full_win_off &&
+          off + len <= g_full_win_off + g_full_win_len)) {
+        uint32_t want = kFullWindow;
+        if (want > g_full_len - off) want = g_full_len - off;
+        uint32_t got = 0;
+        if (!asset_read(g_full_asset, off, want, g_full_win,
+                        sizeof(g_full_win), &got) ||
+            got == 0)
+            return false;
+        g_full_win_off = off;
+        g_full_win_len = got;
+    }
+    *out = g_full_win + (off - g_full_win_off);
+    *out_len = len;
+    return true;
+}
+
+bool full_line(uint32_t pos, FullLine* line) {
     if (pos < g_full_body || pos >= g_full_len) return false;
-    uint32_t start = pos;
-    while (start > g_full_body && data[start - 1] != '\n') --start;
-    uint32_t end = start;
-    while (end < g_full_len && data[end] != '\n' && data[end] != '\r') ++end;
-    if (start == end || data[start] == '#') return false;
+    /* A line is at most 67 bytes in the shipped asset. 128 bytes on either
+     * side of `pos` therefore always covers the line containing it. */
+    uint32_t begin = pos > 128 ? pos - 128 : g_full_body;
+    if (begin < g_full_body) begin = g_full_body;
+    uint32_t end = pos + 128;
+    if (end > g_full_len) end = g_full_len;
+    const uint8_t* bytes = nullptr;
+    uint32_t got = 0;
+    if (!full_read(begin, end - begin, &bytes, &got)) return false;
+    const char* data = reinterpret_cast<const char*>(bytes);
+
+    uint32_t start = pos - begin;
+    while (start > 0 && data[start - 1] != '\n') --start;
+    uint32_t stop = start;
+    while (stop < got && data[stop] != '\n' && data[stop] != '\r') ++stop;
+    if (start == stop || data[start] == '#') return false;
 
     uint32_t field = 0;
     uint32_t field_start = start;
@@ -684,8 +769,8 @@ bool full_line(uint32_t pos, const char** key, uint32_t* key_len,
     const char* t = nullptr;
     uint32_t tl = 0;
     uint32_t f = 0;
-    for (uint32_t i = start; i <= end; ++i) {
-        if (i != end && data[i] != '\t') continue;
+    for (uint32_t i = start; i <= stop; ++i) {
+        if (i != stop && data[i] != '\t') continue;
         const uint32_t len = i - field_start;
         if (field == 0) {
             k = data + field_start;
@@ -702,15 +787,15 @@ bool full_line(uint32_t pos, const char** key, uint32_t* key_len,
     }
     if (!k || !t || kl == 0 || tl == 0 || f == 0) return false;
 
-    *key = k;
-    *key_len = kl;
-    *text = t;
-    *text_len = tl;
-    *freq = f;
-    *next = end;
-    while (*next < g_full_len &&
-           (data[*next] == '\n' || data[*next] == '\r'))
-        ++*next;
+    uint32_t next = stop;
+    while (next < got && (data[next] == '\n' || data[next] == '\r')) ++next;
+    line->key = k;
+    line->key_len = kl;
+    line->text = t;
+    line->text_len = tl;
+    line->freq = f;
+    line->start = begin + start;
+    line->next = begin + next;
     return true;
 }
 
@@ -725,32 +810,72 @@ int32_t bytes_compare(const char* a, uint32_t alen, const char* b,
 
 /* First line whose key is >= `key`. */
 uint32_t full_lower_bound(const char* key, uint32_t key_len) {
-    const char* data = reinterpret_cast<const char*>(g_full);
-    uint32_t lo = g_full_body;
-    uint32_t hi = g_full_len;
+    if (g_full_block_count == 0) return g_full_len;
+
+    /* First block whose first key is >= `key`, then back up one block: a run
+     * of equal keys can start before that boundary, and the first matching
+     * line must be found, not the first block that happens to begin with the
+     * same key. */
+    FullBlock* blocks = full_blocks();
+    uint32_t lo = 0;
+    uint32_t hi = g_full_block_count;
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2;
-        uint32_t start = mid;
-        while (start > g_full_body && data[start - 1] != '\n') --start;
-        uint32_t end = start;
-        while (end < g_full_len && data[end] != '\n' && data[end] != '\r')
+        const FullBlock& block = blocks[mid];
+        if (bytes_compare(block.key, block.key_len, key, key_len) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    const uint32_t index = lo ? lo - 1 : 0;
+    const uint32_t block_start = blocks[index].offset;
+    const uint32_t next_start = index + 1 < g_full_block_count
+                                    ? blocks[index + 1].offset
+                                    : g_full_len;
+    if (next_start <= block_start) return block_start;
+
+    const uint32_t scan_len = next_start - block_start;
+    uint32_t extra = 128;
+    const uint32_t available = g_full_len - block_start;
+    if (scan_len + extra > available) extra = available - scan_len;
+
+    const uint32_t base = block_start > 128 ? block_start - 128 : g_full_body;
+    const uint32_t need = (block_start - base) + scan_len + extra;
+    if (need > kFullWindow) {
+        /* Huge gap (malformed asset): fall back to the line walk. */
+        uint32_t pos = block_start;
+        FullLine line;
+        while (pos < next_start && full_line(pos, &line)) {
+            if (bytes_compare(line.key, line.key_len, key, key_len) >= 0)
+                return line.start;
+            pos = line.next;
+        }
+        return next_start;
+    }
+
+    const uint8_t* data = nullptr;
+    uint32_t got = 0;
+    if (!full_read(base, need, &data, &got)) return g_full_len;
+    const uint32_t prefix = block_start - base;
+    if (got < prefix) return g_full_len;
+    const char* lines = reinterpret_cast<const char*>(data) + prefix;
+    const uint32_t avail = got - prefix;
+
+    uint32_t off = 0;
+    while (off < scan_len && off < avail) {
+        uint32_t end = off;
+        while (end < avail && lines[end] != '\n' && lines[end] != '\r')
             ++end;
         uint32_t line_key_len = 0;
-        while (start + line_key_len < end && data[start + line_key_len] != '\t')
+        while (off + line_key_len < end && lines[off + line_key_len] != '\t')
             ++line_key_len;
-        const int32_t cmp = bytes_compare(data + start, line_key_len, key,
-                                          key_len);
-        if (cmp < 0) {
-            uint32_t next = end;
-            while (next < g_full_len &&
-                   (data[next] == '\n' || data[next] == '\r'))
-                ++next;
-            lo = next;
-        } else {
-            hi = start;
-        }
+        if (bytes_compare(lines + off, line_key_len, key, key_len) >= 0)
+            return block_start + off;
+        off = end;
+        while (off < avail && (lines[off] == '\n' || lines[off] == '\r'))
+            ++off;
     }
-    return lo;
+    return next_start;
 }
 
 void record_direct(const Entry& entry, int32_t score);
@@ -761,13 +886,25 @@ void insert_edge(uint32_t position, uint32_t syllables, const Entry& entry,
 void add_exact_edge(const char* key, uint32_t key_len, const char* text,
                     uint32_t text_len, uint32_t freq, uint32_t syllables,
                     uint32_t start, uint32_t next) {
-    if (text_len == 0 || text_len + 1 > kPathBytes || syllables == 0 ||
-        syllables > kMaxSyllables)
+    /* `key`/`text` point into the reusable read window. Copy both into the
+     * per-compose arena; the edge and direct tables keep these pointers until
+     * compose finishes. A shipped line is at most 67 bytes, so this check
+     * only rejects malformed or unrelated assets. */
+    if (text_len == 0 || syllables == 0 || syllables > kMaxSyllables ||
+        key_len == 0 || key_len + text_len + 2 > kPathBytes ||
+        g_exact_text_count == kDirectPool)
         return;
+    char* stable = g_exact_text[g_exact_text_count++];
+    for (uint32_t i = 0; i < key_len; ++i) stable[i] = key[i];
+    stable[key_len] = '\0';
+    char* stable_text = stable + key_len + 1;
+    for (uint32_t i = 0; i < text_len; ++i) stable_text[i] = text[i];
+    stable_text[text_len] = '\0';
+
     Entry entry;
-    entry.key = key;
+    entry.key = stable;
     entry.key_len = key_len;
-    entry.text = text;
+    entry.text = stable_text;
     entry.text_len = text_len;
     entry.score = log2_score(freq);
     entry.first_cp = first_codepoint(text, text_len);
@@ -795,28 +932,21 @@ void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
     if (syllables > 0) {
         const uint32_t at = full_lower_bound(key, key_len);
         bool has_prefix = false;
-        const char* line_key = nullptr;
-        uint32_t line_key_len = 0;
-        const char* text = nullptr;
-        uint32_t text_len = 0;
-        uint32_t freq = 0;
-        uint32_t next = 0;
-        if (full_line(at, &line_key, &line_key_len, &text, &text_len, &freq,
-                      &next)) {
+        FullLine line;
+        if (full_line(at, &line)) {
             has_prefix =
-                line_key_len >= key_len &&
-                Frame::equal(line_key, key_len, key, key_len);
+                line.key_len >= key_len &&
+                Frame::equal(line.key, key_len, key, key_len);
         }
         if (syllables >= 2) {
-            uint32_t line = at;
-            while (full_line(line, &line_key, &line_key_len, &text, &text_len,
-                             &freq, &next)) {
-                if (line_key_len != key_len ||
-                    !Frame::equal(line_key, key_len, key, key_len))
+            uint32_t offset = at;
+            while (full_line(offset, &line)) {
+                if (line.key_len != key_len ||
+                    !Frame::equal(line.key, key_len, key, key_len))
                     break;
-                add_exact_edge(line_key, line_key_len, text, text_len, freq,
-                               syllables, start, pos);
-                line = next;
+                add_exact_edge(line.key, line.key_len, line.text,
+                               line.text_len, line.freq, syllables, start, pos);
+                offset = line.next;
             }
         }
         if (!has_prefix || syllables == kMaxSyllables) return;
@@ -848,35 +978,72 @@ void exact_edges(uint32_t position) {
 }
 
 bool load_full() {
-    if (g_full_loaded) return g_full != nullptr;
+    if (g_full_loaded) return g_full_asset.valid();
     g_full_loaded = true;
-    AssetHandle handle;
-    if (!asset_open("pinyin.full.dict", &handle)) return false;
-    /* Map, don't copy: the host places the file in memory we can read in place
-     * and hands back a pointer. The handle is kept open for the plugin
-     * lifetime (the native runtime returns a pointer into the open asset). */
-    const void* mapped = nullptr;
+    if (!asset_open("pinyin.full.dict", &g_full_asset)) return false;
     uint32_t size = 0;
-    if (!asset_map(handle, &mapped, &size) || !mapped || size == 0)
+    if (!asset_size(g_full_asset, &size) || size == 0) {
+        asset_close(g_full_asset);
+        g_full_asset = AssetHandle{};
         return false;
-    g_full = static_cast<const uint8_t*>(mapped);
-    g_full_len = size;
-
-    /* Skip the comment header so the search range holds data lines only. */
-    const char* data = reinterpret_cast<const char*>(g_full);
-    uint32_t body = 0;
-    while (body < g_full_len) {
-        uint32_t end = body;
-        while (end < g_full_len && data[end] != '\n' && data[end] != '\r')
-            ++end;
-        if (end > body && data[body] != '#') break;
-        body = end;
-        while (body < g_full_len &&
-               (data[body] == '\n' || data[body] == '\r'))
-            ++body;
     }
-    g_full_body = body;
-    return g_full_body < g_full_len;
+    g_full_len = size;
+    g_full_win_off = 0;
+    g_full_win_len = 0;
+    g_full_block_count = 0;
+
+    /* The sparse index is generated from the dictionary, so the plugin never
+     * walks the 45 MB file at startup. Format: 16-byte header + FullBlock
+     * records (see tools/pinyin_merge --index-out). */
+    AssetHandle index;
+    if (!asset_open("pinyin.full.idx", &index)) {
+        asset_close(g_full_asset);
+        g_full_asset = AssetHandle{};
+        return false;
+    }
+    FullIndexHeader header{};
+    uint32_t got = 0;
+    bool ok = asset_read(index, 0, sizeof(header),
+                         reinterpret_cast<uint8_t*>(&header),
+                         sizeof(header) + 64, &got) &&
+              got == sizeof(header) && header.magic[0] == 'P' &&
+              header.magic[1] == 'F' && header.magic[2] == 'I' &&
+              header.magic[3] == '1' && header.block == kFullBlock &&
+              header.record == kFullIndexRecord && header.count > 0 &&
+              header.count <= kFullIndexMax;
+    uint32_t index_size = 0;
+    if (ok) {
+        ok = asset_size(index, &index_size) &&
+             index_size == sizeof(header) +
+                               header.count * kFullIndexRecord;
+    }
+    if (ok) {
+        got = 0;
+        ok = asset_read(index, sizeof(header),
+                        header.count * kFullIndexRecord, g_full_index,
+                        sizeof(g_full_index), &got) &&
+            got == header.count * kFullIndexRecord;
+    }
+    asset_close(index);
+    if (!ok) {
+        asset_close(g_full_asset);
+        g_full_asset = AssetHandle{};
+        return false;
+    }
+
+    FullBlock* blocks = full_blocks();
+    for (uint32_t i = 0; i < header.count; ++i) {
+        if (blocks[i].offset >= g_full_len ||
+            blocks[i].key_len > kFullIndexKey ||
+            (i > 0 && blocks[i].offset <= blocks[i - 1].offset)) {
+            asset_close(g_full_asset);
+            g_full_asset = AssetHandle{};
+            return false;
+        }
+    }
+    g_full_block_count = header.count;
+    g_full_body = blocks[0].offset;
+    return true;
 }
 
 bool load_dict() {
@@ -1581,6 +1748,7 @@ void compose(bool ranked = true) {
     g_direct_pool = 0;
     g_direct_seq = 0;
     g_exact_direct_count = 0;
+    g_exact_text_count = 0;
     reset_direct_hash();
     for (uint32_t i = 0; i <= kMaxInputBytes; ++i) g_beam_count[i] = 0;
     g_beam[0][0].len = 0;
@@ -1872,11 +2040,16 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    if (g_full_asset.valid()) asset_close(g_full_asset);
+    g_full_asset = AssetHandle{};
     g_full_loaded = false;
-    g_full = nullptr;
     g_full_len = 0;
     g_full_body = 0;
+    g_full_win_off = 0;
+    g_full_win_len = 0;
+    g_full_block_count = 0;
     g_exact_direct_count = 0;
+    g_exact_text_count = 0;
     g_entry_count = 0;
     g_syllable_type_count = 0;
     for (uint32_t i = 0; i < kSyllableHashSlots; ++i)
@@ -2156,11 +2329,16 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 PIME_EXPORT void pime_shutdown(void) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    if (g_full_asset.valid()) asset_close(g_full_asset);
+    g_full_asset = AssetHandle{};
     g_full_loaded = false;
-    g_full = nullptr;
     g_full_len = 0;
     g_full_body = 0;
+    g_full_win_off = 0;
+    g_full_win_len = 0;
+    g_full_block_count = 0;
     g_exact_direct_count = 0;
+    g_exact_text_count = 0;
     g_entry_count = 0;
     g_input_len = 0;
     g_collocation_count = 0;

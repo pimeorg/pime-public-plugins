@@ -1,0 +1,10 @@
+# pinyin.full.idx stores byte offsets into pinyin.full.dict. Both files must
+# keep their exact LF bytes across checkouts: core.autocrlf=true would turn
+# the dictionary into CRLF, shift every line by one byte and invalidate the
+# index (and the package code_hash).
+data/pinyin/pinyin.full.dict -text
+plugins/translate/pime-pinyin-translate/assets/pinyin.full.dict -text
+data/pinyin/pinyin.full.idx -text
+plugins/translate/pime-pinyin-translate/assets/pinyin.full.idx -text
+# Keep this file itself LF: a CRLF attribute file is easy to misparse.
+.gitattributes -text

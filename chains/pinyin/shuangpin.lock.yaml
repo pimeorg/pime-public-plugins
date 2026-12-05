@@ -13,14 +13,14 @@ plugins:
   version: 1.1.2
   code_hash: sha256:d0edde5aaed43780006988ac23181e4338fc526291d7614cd1e70faa0e6d8365
 - id: pime-pinyin-parse
-  version: 1.4.0
-  code_hash: sha256:35c943160f160bc1d49d0dc266c0cddfdd32061bea6dd3715e719c241a5e08db
+  version: 1.5.0
+  code_hash: sha256:e2a958aaa68444f9fcbf15b709207fc38eedc5ba58ffe72482b5df9733bc6c8e
 - id: pime-shape-parse
   version: 1.0.0
   code_hash: sha256:403435842d5a68cc9a1e0b887f9c10347c20f01798c5c6eaf481f5647330fa48
 - id: pime-pinyin-translate
-  version: 1.7.2
-  code_hash: sha256:3000a88f329c363612e42864db8731155cd5eedf47516fb8ada728f13118644b
+  version: 1.7.3
+  code_hash: sha256:7d04ebdb82ad9ead429149afa0370031c0a0a37cd764cc6bedf994e2403ee7a7
 - id: pime-pinyin-rank
   version: 1.4.11
   code_hash: sha256:7bfe7b4dbc43d7d71002ef551a40a699ec931a7c7afc3c496d60299e8c4ef6d6

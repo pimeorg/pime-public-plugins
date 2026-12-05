@@ -96,17 +96,25 @@ python -I tools/pinyin_dictgen \
     --singles 100000000 --words 100000000 --max-word-chars 100 \
     --out /tmp/pinyin.full.dict
 python -I tools/pinyin_merge --base /tmp/pinyin.full.dict \
-    --extra data/pinyin/extra.txt --out data/pinyin/pinyin.full.dict
+    --extra data/pinyin/extra.txt --out data/pinyin/pinyin.full.dict \
+    --index-out data/pinyin/pinyin.full.idx
+cp data/pinyin/pinyin.full.dict data/pinyin/pinyin.full.idx \
+   plugins/translate/pime-pinyin-translate/assets/
 ```
 
-输出仍按 `(首字母, 读音, -词频)` 排序，供插件做二分精确查找；实测 1,612,329
+输出仍按 `(首字母, 读音, -词频)` 排序，供插件做精确查找；实测 1,612,329
 条 / 47,208,247 字节，生成约 13 秒。逐条解析进 `Entry` 表会很慢，所以插件
-只把它当只读有序文本，完整音节命中时才二分查找。
+只把它当只读有序文本。
+
+`pinyin.full.idx` 是插件用的稀疏索引：每 4 KB 块记录该块第一条数据行的
+偏移（`uint32` LE）和读音键（`uint8` 长度 + 64 字节，记录共 72 字节），
+文件头为 `PFI1` + 块大小 + 条数 + 记录大小（16 字节）。当前 11,526 条 /
+829,888 字节。插件二分索引定位块后只 `asset.read` 该块，47 MB 词表不进入
+WASM 线性内存。
 
 精简词表的上限仍是插件的静态缓冲：`kDictBytes` 6 MB、`kMaxEntries` 196,608
-条（当前用到 181,658 条 / 4.1 MB）。全量词表不再占静态缓冲：插件用
-`asset.map` 拿到 core 直接写入 guest 线性内存的零拷贝指针，只读、不占 `Entry`
-表容量。
+条（当前用到 181,658 条 / 4.1 MB）。全量词表不再占静态缓冲，也不 map 进
+guest 线性内存。
 
 ## 字对搭配表
 
