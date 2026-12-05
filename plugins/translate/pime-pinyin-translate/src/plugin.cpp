@@ -67,7 +67,9 @@ constexpr uint32_t kPathBytes = 96;
 /* Upper bound on equally-ranked corrected readings parsed out of the
  * workspace; each gets a full lattice, so keep it small. */
 constexpr uint32_t kMaxCorrections = 8;
-constexpr uint32_t kCollocationBytes = 2 * 1024 * 1024;
+/* Sized to the shipped assets (532,417 B and 1,193,571 B) with a small
+ * margin; both are loaded whole into static buffers. */
+constexpr uint32_t kCollocationBytes = 560 * 1024;
 constexpr uint32_t kCollocationSlots = 65536;
 
 /* Scoring is a small unigram model over the dictionary. Frequencies are
@@ -161,7 +163,7 @@ bool g_collocations_loaded = false;
  * host supplies the text before the caret: it breaks homophone ties by
  * P(first char | preceding chars). Without context it is a strict no-op, so
  * the dictionary/beam order is byte-identical to the text-only behaviour. */
-constexpr uint32_t kLmBytes = 3 * 1024 * 1024;
+constexpr uint32_t kLmBytes = 1200 * 1024;
 constexpr uint32_t kLmSlots = 65536;
 constexpr int32_t kLmQ8PerBit = 256;    /* table stores log2 prob in 1/256 bit */
 constexpr int32_t kLmScorePerBit = 1000; /* millibit, same scale as log2_score */

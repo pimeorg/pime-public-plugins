@@ -6,9 +6,11 @@
   首行偏移与读音键，11,526 条 / 829,888 字节），`load_full()` 不再 `asset.map`
   47 MB 文件。查找先用索引二分定位块，再读一个 4 KB + 512 B 窗口，只解析块内
   行；命中行复制到每次 compose 复位的静态 arena。
-- `memory_mb` 96 → 16（WASM 实例的初始数据约 31 MB 仍在模块内存中，应用堆
-  只需覆盖帧缓冲）；引擎启动不再多读 45 MB。新增资产由
-  `tools/pinyin_merge --index-out` 随词表生成。
+- `memory_mb` 96 → 16，作为插件线性内存的动态增长上限；宿主不再预分配固定
+  app heap，帧缓冲和插件大表都通过 core 的 `pime_host_alloc/free` 按需增长。
+  引擎启动不再多读 45 MB。新增资产由 `tools/pinyin_merge --index-out` 随词表生成。
+- 静态缓冲按实际资产收紧：搭配表 2 MB → 560 KB、语言模型 3 MB → 1.2 MB；
+  模块静态内存约 30 MB → 27.6 MB。
 - 行为不变：1,251 帧基准输出逐字节一致（SHA-256
   `7e1749d70b30850b5ab06df056ba428114b4d83c46cf692948b0d29d45d849bb`），
   39/39 用例通过。

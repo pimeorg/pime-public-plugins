@@ -12,8 +12,12 @@
 - [x] `pime-pinyin-translate` 1.7.3：索引内存二分 + 单块 `asset.read` +
       滑动窗口；命中行复制到每次 compose 复位的静态 arena
 - [x] `memory_mb` 96 → 16；全量词表 47 MB 不再进入 guest 线性内存
+- [x] core：取消固定 8 MB app heap floor，改为插件 `memory_mb` 上限内的按需
+      grow 分配器；新增 `pime_host_alloc/free`，插件自管理动态内存
+- [x] `pinyin-translate` 静态缓冲按资产收紧（搭配表 560 KB、LM 1.2 MB）
 - [x] 5 个 Windows 方案包版本钉、拼音/双拼链锁重新生成
 - [x] native 用例 39/39；三种基准场景输出逐字节一致
+- [x] 真实引擎头探针：进程 private commit 287 MB → **48.7 MB**
 - [x] README / CHANGELOG / SOURCES / tools 文档同步
 
 ## 本轮：剪贴板富功能对齐 DeskBox（2026-12-04）

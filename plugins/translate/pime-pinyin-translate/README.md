@@ -124,8 +124,10 @@ UI 可以把它当作“次优整句”单独提供。
 命中（例如 `jianyue` → 僭越、`chimeiwangliang` → 魑魅魍魉）。简拼、半音节和
 模糊音仍由精简词表的首字母桶处理。45 MB 文件本身不再占用 WASM 线性内存，插件
 常驻增量主要是 829 KB 索引和几 KB 滑动窗口；manifest 的 `memory_mb` 从 96
-降到 16。索引由 `tools/pinyin_merge --index-out` 随词表生成，格式见
-`data/pinyin/SOURCES.md`。
+降到 16，作为插件线性内存的动态增长上限（宿主不再预分配固定 app heap，帧缓冲
+和插件大表通过 core 的 `pime_host_alloc/free` 按需增长）。搭配表与 LM 静态
+缓冲也按实际资产收紧到 560 KB / 1.2 MB。索引由
+`tools/pinyin_merge --index-out` 随词表生成，格式见 `data/pinyin/SOURCES.md`。
 
 ## Settings
 

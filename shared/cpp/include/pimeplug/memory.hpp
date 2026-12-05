@@ -12,6 +12,8 @@
 #ifndef PIMEPLUG_MEMORY_HPP
 #define PIMEPLUG_MEMORY_HPP
 
+#include <pime/plugin_api.h>
+
 #if defined(__wasm32__)
 
 extern "C" {
@@ -42,6 +44,24 @@ __attribute__((weak)) void* memmove(void* dst, const void* src, __SIZE_TYPE__ n)
 }
 
 }  // extern "C"
+
+namespace pimeplug {
+
+/* Plugin-owned dynamic memory. The core grows the WASM linear memory and
+ * returns a directly usable offset; the plugin keeps these pointers valid
+ * until mem_free. */
+inline void* mem_alloc(uint32_t size, uint32_t align = 8) {
+    return reinterpret_cast<void*>(
+        static_cast<uintptr_t>(pime_host_alloc(size, align)));
+}
+
+inline void mem_free(void* ptr) {
+    if (ptr)
+        pime_host_free(static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(ptr)));
+}
+
+}  // namespace pimeplug
 
 #endif  // __wasm32__
 
