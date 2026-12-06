@@ -1148,9 +1148,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (is_key && text_is(action, action_len, "space")) {
             commit = count > 0;
             index = static_cast<uint64_t>(effective_page) * g_page_size;
-        } else if (is_key && text_is(action, action_len, "enter")) {
-            commit = count > 0;
-            index = static_cast<uint64_t>(effective_page) * g_page_size;
         } else if (is_key && text_is(action, action_len, "digit")) {
             uint64_t digit = 0;
             if (span_uint(frame.workspace_value("plugin/pime-keymap-default/digit"),

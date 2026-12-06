@@ -1,5 +1,20 @@
 # TASK
 
+## 本轮：Enter 恢复「原样上屏」（2026-12-06）
+
+环境：Windows 11 / pime-core + pime-win。用户反馈「拼音没上屏时按 Enter 应该
+只保留拼音、输入啥就是啥」，现在有候选时却出了候选词。
+
+- [x] 定位：`5727d04` 把宿主的 Enter 原文提交搬进链时，`pime-candidates-format`
+      写成了「提交首候选」，原样上屏只剩「无候选」分支
+- [x] format 1.5.5：`enter` 一律提交组合原文（有候选也一样），空格才是选首候选
+- [x] rank 1.4.12：`enter` 不再按页首槽位学习（否则回车会被记成一次首候选选择）
+- [x] 用例：format `013-enter-commits-raw`、rank `022-enter-does-not-learn`
+- [x] 8 个 Windows 方案包版本钉、全部链锁重新生成、`dist/schemes` 重新装配
+- [x] native 用例 351/351；`check_plugins` 0 error / 2 warning；conformance ok
+- [x] 真实引擎探针：`nihao{ENTER}` → `[commit] nihao`（有候选也不选词）；
+      `nihao{SPACE}` → `[commit] 你好`；回车后用户词典仍 0 条
+
 ## 本轮：全量词表按需读取（2026-12-05）
 
 环境：Windows 11 / pime-core + pime-win。用户要求只做内存优化第 1 项：

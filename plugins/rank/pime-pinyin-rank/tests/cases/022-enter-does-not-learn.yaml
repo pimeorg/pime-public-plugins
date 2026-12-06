@@ -1,0 +1,18 @@
+name: enter-does-not-learn
+steps:
+  - event: { type: key, keycode: 13 }
+    workspace:
+      plugin/pime-keymap-default/action: enter
+      plugin/pime-pinyin-parse/raw: nihao
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 你好, score: 500000, source: dict, words: 1 }
+        - { text: 拟好, score: 499000, source: dict, words: 1 }
+  - event: { type: text, text: nihao }
+    workspace:
+      plugin/pime-pinyin-parse/raw: nihao
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 拟好, score: 500000, source: dict, words: 1 }
+        - { text: 你好, score: 499000, source: dict, words: 1 }
+# Enter 是原样上屏，不选词也不学习：下一次同读音排序不受影响。
+    expect:
+      first_candidate: { text: 拟好 }

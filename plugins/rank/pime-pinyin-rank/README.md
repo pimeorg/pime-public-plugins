@@ -32,9 +32,10 @@
 
 ## 学习与撤销
 
-选词事件（`event.type = candidate`，`event.index`）以及 **space / enter / 数字**
-提交都会记录选择；后三者用与 `pime-candidates-format` 相同的分页规则换算槽位
-（`settings.page_size` 必须与 format 一致，默认都是 5）。
+选词事件（`event.type = candidate`，`event.index`）以及 **space / 数字** 提交
+都会记录选择；后两者用与 `pime-candidates-format` 相同的分页规则换算槽位
+（`settings.page_size` 必须与 format 一致，默认都是 5）。**enter 不选词**：它把
+预编辑原样上屏，所以这里也不记学习。
 
 写入：
 

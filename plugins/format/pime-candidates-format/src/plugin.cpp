@@ -328,8 +328,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         commit = total > 0;
         raw_fallback = !commit;
     } else if (is_key && same(action, action_len, "enter")) {
-        commit = g_commit_on_enter && total > 0;
-        raw_fallback = g_commit_on_enter && !commit;
+        /* Enter finishes the preedit exactly as typed, never a candidate:
+         * Space is the key that picks. The candidate list still decides
+         * paging, so the raw fallback is not limited to "no candidates". */
+        raw_fallback = g_commit_on_enter;
     } else if (is_key && same(action, action_len, "digit")) {
         /* v-mode keeps digits literal: "v1234" is a number/expression, not a
          * candidate selection. The digit reached the parser as text. */

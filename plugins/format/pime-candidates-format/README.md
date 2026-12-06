@@ -7,7 +7,7 @@
 | 事件 | 行为 |
 |---|---|
 | `key` + `action=space` | 提交当前页第一个候选，发 `commit` |
-| `key` + `action=enter` | `commit_on_enter` 时提交第一个候选 |
+| `key` + `action=enter` | 把组合原文原样提交（不选候选），有候选也一样 |
 | `key` + `action=digit` | 选 `page * page_size + digit - 1` |
 | `key` + `action=pagedown/down` | 下一页（`end` 跳末页；keymap 的 `=`/`+` 也走这里） |
 | `key` + `action=pageup/up` | 上一页（`home` 回首页；keymap 的 `-` 也走这里） |
@@ -74,8 +74,8 @@
 | key | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `page_size` | int | 5 | context 未给 `page_size` 时的每页条数（1..9） |
-| `commit_on_enter` | bool | true | Enter 是否提交首候选 |
-| `commit_raw` | bool | true | 没有候选时用原码上屏（英文透传） |
+| `commit_on_enter` | bool | true | Enter 是否收尾（原样上屏组合原文） |
+| `commit_raw` | bool | true | 原码上屏：有候选时 Enter 也提交组合原文（英文透传） |
 | `show_labels` | bool | true | 候选前显示 1..9 选词键 |
 | `show_comments` | bool | true | 显示 `comment` / `pinyin` 注释 |
 

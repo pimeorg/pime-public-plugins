@@ -22,8 +22,8 @@ plugins:
   version: 1.7.3
   code_hash: sha256:4672e04b8231fcdeab3b27a4ed1b50cbe4571bcc2a44ffcfeb57ecefb0fe99e5
 - id: pime-pinyin-rank
-  version: 1.4.11
-  code_hash: sha256:7bfe7b4dbc43d7d71002ef551a40a699ec931a7c7afc3c496d60299e8c4ef6d6
+  version: 1.4.12
+  code_hash: sha256:f4c9a0ca814a342224c9a9ce435eb51d090f480f8dfa0a10d257ae4d5f8757b7
 - id: pime-special-candidates
   version: 1.0.0
   code_hash: sha256:fe90d8a425170c2996c203062291bdf31ff442519c5a477e4fe046ffa2d4cd43
@@ -43,8 +43,8 @@ plugins:
   version: 1.0.0
   code_hash: sha256:380fa9e72ca18f43ccc6aebd698ec83ec4e2da6239e9d35c1e6df440218cd3ec
 - id: pime-candidates-format
-  version: 1.5.4
-  code_hash: sha256:184d964e53e6f1a3c1a8f6e132722d463524b9ed29d0bfa44f092fc7f82ba462
+  version: 1.5.5
+  code_hash: sha256:6a91d93ee13c9b3015c28d2899b48e49df563fb9b2d811e4aa445972c6310043
 - id: pime-learn-user-dict
   version: 1.1.0
   code_hash: sha256:054d7bdcda88c030761a99aae67e0328e36390e1b854ce0feeb1fe4e879cae22
