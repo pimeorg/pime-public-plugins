@@ -865,26 +865,28 @@ pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
         return respond_url(out, cap, out_len, url, len, len > 0, true, false,
                            true, false);
     }
-    if (url_terminator(action, action_len)) {
-        /* Commit the address, then let the key itself reach the app. */
-        return respond_url(out, cap, out_len, url, len, false, false, true,
-                           true, false);
-    }
     const char* text = nullptr;
     uint32_t text_len = 0;
+    /* Printable non-space text ('.', '-', '=', ...) belongs to the URL even
+     * when keymap maps its keycode to a paging/delete action (e.g. '-'/'=' ->
+     * pageup/pagedown, or '.' scalar 46 colliding with VK_DELETE). */
     if (frame.event.text("text", &text, &text_len) && text_len > 0 &&
-        static_cast<unsigned char>(text[0]) >= 0x20 &&
+        static_cast<unsigned char>(text[0]) > 0x20 &&
         static_cast<unsigned char>(text[0]) != 0x7F) {
         for (uint32_t i = 0; i < text_len && len < kMaxUrl; ++i)
             url[len++] = text[i];
         return respond_url(out, cap, out_len, url, len, true, true, false, true,
                            false);
     }
+    if (url_terminator(action, action_len)) {
+        /* Commit the address, then let the key itself reach the app. */
+        return respond_url(out, cap, out_len, url, len, false, false, true,
+                           true, false);
+    }
     /* A key that is not part of the address: keep the strip and pass it on. */
     return respond_url(out, cap, out_len, url, len, true, false, false, false,
                        false);
 }
-
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, uint32_t cursor,
                     const char* original, uint32_t original_len,
