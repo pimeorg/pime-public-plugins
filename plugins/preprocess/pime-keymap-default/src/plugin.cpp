@@ -166,9 +166,21 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!frame.event.uint("keycode", &keycode))
         return respond(out, cap, out_len, nullptr);
 
-    const char* mapped = action_for(keycode);
+    const char* text = nullptr;
+    uint32_t text_len = 0;
+    const bool has_printable =
+        frame.event.text("text", &text, &text_len) && text_len > 0 &&
+        static_cast<unsigned char>(text[0]) > 0x20 &&
+        static_cast<unsigned char>(text[0]) != 0x7F;
+    const bool ascii_nav_collision =
+        has_printable &&
+        ((keycode >= kKeyPageUp && keycode <= kKeyDown) ||
+         keycode == kKeyDelete);
+
+    const char* mapped = ascii_nav_collision ? nullptr : action_for(keycode);
     if (mapped && keycode == kKeySpace && !g_space_selects) mapped = nullptr;
-    if (!mapped && g_candidate_keys) mapped = candidate_action_for(keycode);
+    if (!mapped && g_candidate_keys && !ascii_nav_collision)
+        mapped = candidate_action_for(keycode);
     int digit = -1;
     if (!mapped && g_number_selects && keycode >= kKeyDigitFirst &&
         keycode <= kKeyDigitLast) {

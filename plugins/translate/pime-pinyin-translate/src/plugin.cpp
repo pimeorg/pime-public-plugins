@@ -330,6 +330,21 @@ bool g_input_syllable = false;
  * inputs like "ni" it turns the whole first-letter bucket into a handful of
  * entries instead of walking every 1-letter abbreviation path. */
 bool g_cover[kMaxInputBytes + 1];
+/* Explicit apostrophe syllable boundaries (e.g. "xi'an" -> break at index 2).
+ * No single syllable may span across a marked boundary. */
+bool g_breaks[kMaxInputBytes + 1];
+bool g_has_breaks = false;
+
+void clear_breaks() {
+    for (uint32_t i = 0; i <= kMaxInputBytes; ++i) g_breaks[i] = false;
+    g_has_breaks = false;
+}
+
+bool crosses_break(uint32_t pos, uint32_t len) {
+    for (uint32_t j = 1; j < len; ++j)
+        if (g_breaks[pos + j]) return true;
+    return false;
+}
 
 /* Mixed input: a trailing run of uppercase letters is kept verbatim and
  * appended to every pinyin candidate ("nihaoABC" -> 你好ABC). */
@@ -964,6 +979,7 @@ void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
         const uint32_t len = i - s;
         while (list[i] == ' ') ++i;
         if (len > remaining || list[s] != g_input[pos]) continue;
+        if (g_has_breaks && crosses_break(pos, len)) continue;
         if (!Frame::equal(list + s, len, g_input + pos, len)) continue;
         if (base_len + 1 + len >= 64) continue;
         if (syllables > 0) key[base_len] = ' ';
@@ -1615,6 +1631,7 @@ void align(const Entry& entry, uint32_t start, uint32_t syllable,
     if (syllable_len == 0) return;
     const uint32_t max_k = syllable_len < remaining ? syllable_len : remaining;
     for (uint32_t k = 1; k <= max_k; ++k) {
+        if (k > 1 && g_breaks[pos + k - 1]) break;
         int32_t chunk_cost = 0;
         if (!match_chunk_cached(pos, syllable_id, k, &chunk_cost)) continue;
         /* The rest must still be coverable, or this edge can never reach the
@@ -1668,6 +1685,7 @@ void compute_cover() {
         uint32_t limit = g_input_len - static_cast<uint32_t>(i);
         if (limit > 6) limit = 6;
         for (uint32_t n = 1; n <= limit; ++n) {
+            if (n > 1 && g_breaks[static_cast<uint32_t>(i) + n - 1]) break;
             if (!fuzzy_syllable_prefix(g_input + i, n)) continue;
             const uint32_t next = static_cast<uint32_t>(i) + n;
             if (next == g_input_len || g_cover[next]) {
@@ -1744,7 +1762,7 @@ void compose(bool ranked = true) {
     next_match_epoch();
     g_direct_best = 0;
     g_input_syllable =
-        g_input_len > 0 && is_syllable(g_input, g_input_len);
+        !g_has_breaks && g_input_len > 0 && is_syllable(g_input, g_input_len);
     compute_cover();
     g_direct_count = 0;
     g_direct_pool = 0;
@@ -1791,6 +1809,13 @@ void compose(bool ranked = true) {
 }
 
 void append_letter(char c) {
+    if (c == '\'') {
+        if (g_input_len > 0 && g_input_len < kMaxInputBytes) {
+            g_breaks[g_input_len] = true;
+            g_has_breaks = true;
+        }
+        return;
+    }
     if (g_input_len >= kMaxInputBytes) return;
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     if (c >= 'a' && c <= 'z') g_input[g_input_len++] = c;
@@ -1816,6 +1841,7 @@ uint32_t read_input(const Frame& frame) {
     g_input_len = 0;
     g_tail_len = 0;
     g_mixed_raw_len = 0;
+    clear_breaks();
 
     WorkspaceKey raw = full_key(kParseId, "raw");
     const char* text = nullptr;
@@ -2243,6 +2269,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         g_input_len = 0;
         g_tail_len = 0;
         g_mixed_raw_len = 0;
+        clear_breaks();
         for (uint32_t i = 0; i < cand_len; ++i) append_letter(corrections[ci][i]);
         if (g_input_len == 0) continue;
         compose(false);
@@ -2265,6 +2292,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         g_input_len = 0;
         g_tail_len = 0;
         g_mixed_raw_len = 0;
+        clear_breaks();
         for (uint32_t i = 0; i < corrected_len; ++i) append_letter(best_corr[i]);
         compose();
         build_candidates(&fixed, false);
