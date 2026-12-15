@@ -18,6 +18,7 @@ namespace {
 constexpr uint32_t kScratchBytes = 16384;
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
+constexpr uint64_t kModShift = 1u << 0;
 constexpr uint64_t kModCtrl = 1u << 1;
 constexpr uint64_t kModAlt = 1u << 2;
 constexpr uint64_t kModMeta = 1u << 3;
@@ -49,11 +50,12 @@ constexpr uint64_t kKeyBacktick = 192;
 bool g_space_selects = true;
 bool g_candidate_keys = true;
 bool g_number_selects = true;
+bool g_minus_equal_paging = true;
 
 /* Navigation and paging only become actions while a chain has candidates;
  * candidates-format decides whether the action is consumed. Digits keep their
  * text too, so an editor without a composition still receives them. */
-const char* action_for(uint64_t keycode) {
+const char* action_for(uint64_t keycode, bool shifted) {
     switch (keycode) {
         case kKeyBackspace: return "backspace";
         case kKeyTab: return "tab";
@@ -63,12 +65,12 @@ const char* action_for(uint64_t keycode) {
         case kKeyDelete: return "delete";
         case kKeyShift: return "shift";
         case kKeyCapsLock: return "capslock";
-        case kKeyBacktick: return "backtick";
+        case kKeyBacktick: return shifted ? nullptr : "backtick";
         default: return nullptr;
     }
 }
 
-const char* candidate_action_for(uint64_t keycode) {
+const char* candidate_action_for(uint64_t keycode, bool shifted) {
     switch (keycode) {
         case kKeyLeft: return "left";
         case kKeyRight: return "right";
@@ -76,12 +78,14 @@ const char* candidate_action_for(uint64_t keycode) {
         case kKeyDown: return "down";
         case kKeyPageUp: return "pageup";
         case kKeyPageDown: return "pagedown";
-        /* Minus/plus page like PageUp/PageDown in the common desktop IMEs;
-         * the parse plugins keep them as text where they matter (v-mode). */
+        /* Unshifted minus/equal (and numpad -/+ while composing) page like
+         * PageUp/PageDown; Shift+- ('_') and Shift+= ('+') stay punctuation. */
         case kKeyOemMinus:
-        case kKeySubtract: return "pageup";
+        case kKeySubtract:
+            return (!shifted && g_minus_equal_paging) ? "pageup" : nullptr;
         case kKeyOemPlus:
-        case kKeyAdd: return "pagedown";
+        case kKeyAdd:
+            return (!shifted && g_minus_equal_paging) ? "pagedown" : nullptr;
         case kKeyHome: return "home";
         case kKeyEnd: return "end";
         default: return nullptr;
@@ -125,6 +129,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_space_selects = true;
     g_candidate_keys = true;
     g_number_selects = true;
+    g_minus_equal_paging = true;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     if (!root.valid) return PIME_INVALID;
@@ -136,6 +141,8 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
         if (settings.boolean("candidate_keys", &value)) g_candidate_keys = value;
         if (settings.boolean("number_selects_candidate", &value))
             g_number_selects = value;
+        if (settings.boolean("minus_equal_paging", &value))
+            g_minus_equal_paging = value;
     }
     return PIME_OK;
 }
@@ -177,13 +184,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         ((keycode >= kKeyPageUp && keycode <= kKeyDown) ||
          keycode == kKeyDelete);
 
-    const char* mapped = ascii_nav_collision ? nullptr : action_for(keycode);
+    const bool shifted = (modifiers & kModShift) != 0;
+    const char* mapped =
+        ascii_nav_collision ? nullptr : action_for(keycode, shifted);
     if (mapped && keycode == kKeySpace && !g_space_selects) mapped = nullptr;
     if (!mapped && g_candidate_keys && !ascii_nav_collision)
-        mapped = candidate_action_for(keycode);
+        mapped = candidate_action_for(keycode, shifted);
     int digit = -1;
-    if (!mapped && g_number_selects && keycode >= kKeyDigitFirst &&
-        keycode <= kKeyDigitLast) {
+    if (!mapped && !shifted && g_number_selects && keycode >= kKeyDigitFirst &&
+        keycode <= kKeyDigitLast &&
+        (!has_printable || (text[0] >= '0' && text[0] <= '9'))) {
         mapped = "digit";
         digit = static_cast<int>(keycode - kKeyDigitFirst);
     }
@@ -196,7 +206,12 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
     return respond(out, cap, out_len, nullptr);
 }
 
-PIME_EXPORT void pime_shutdown(void) { g_space_selects = true; }
+PIME_EXPORT void pime_shutdown(void) {
+    g_space_selects = true;
+    g_candidate_keys = true;
+    g_number_selects = true;
+    g_minus_equal_paging = true;
+}
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_scratch));

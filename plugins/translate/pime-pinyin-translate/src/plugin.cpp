@@ -1858,7 +1858,7 @@ uint32_t read_input(const Frame& frame) {
             for (uint32_t i = 0; i < split; ++i) {
                 if (text[i] >= 'a' && text[i] <= 'z') has_lower = true;
             }
-            if (!has_lower || len - split < 2 || split == 0) split = len;
+            if (!has_lower || len - split < 1 || split == 0) split = len;
         }
         if (split < len && split > 0 && len - split < sizeof(g_tail) &&
             len < sizeof(g_mixed_raw)) {

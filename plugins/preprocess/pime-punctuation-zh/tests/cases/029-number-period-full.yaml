@@ -1,7 +1,6 @@
-name: smart-number-period-full
+name: smart-number-period-half
 context: { surrounding_before: "100" }
 event: { type: text, text: "." }
 expect:
-  handled: true
-  commands:
-    - { type: commit, text: "。" }
+  handled: false
+  commands: []

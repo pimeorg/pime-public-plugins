@@ -1,0 +1,12 @@
+name: capitalized-name-outranks-chinese
+event: { type: text, text: Zhang }
+workspace:
+  plugin/pime-pinyin-parse/raw: Zhang
+  plugin/pime-pinyin-parse/complete: true
+  plugin/pime-pinyin-rank/candidates:
+    - { text: 张, score: 500000, source: dict }
+    - { text: 章, score: 499000, source: dict }
+expect:
+  handled: true
+  first_candidate: { text: Zhang, source: raw }
+  candidates_include: [张, 章]

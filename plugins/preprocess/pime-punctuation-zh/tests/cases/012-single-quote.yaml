@@ -4,4 +4,4 @@ expect:
   handled: true
   commands:
     - { type: commit, text: "‘" }
-  state: { quote_open: true }
+  state: { squote_open: true }

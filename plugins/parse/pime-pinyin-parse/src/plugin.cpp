@@ -697,13 +697,15 @@ bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
     bool changed = false;
     for (uint32_t i = 0; i < text_len && *len < kMaxBuffer; ++i) {
         char c = text[i];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        const bool letter = (c >= 'a' && c <= 'z') || c == '\'';
+        const char lc = lower_ascii(c);
+        /* An apostrophe separates syllables inside an active pinyin buffer
+         * ("xi'an"); a leading "'" when idle is a quotation mark, not pinyin. */
+        const bool letter = (lc >= 'a' && lc <= 'z') || (*len > 0 && c == '\'');
         /* v-mode: after a leading `v` the composition is a number or an
          * arithmetic expression, so digits and operators belong to it. The
          * special-candidate translator consumes the buffer verbatim. */
-        const bool v_body = *len > 0 && buffer[0] == 'v' &&
-                            ((c >= '0' && c <= '9') ||
+        const bool v_body = *len > 0 && lower_ascii(buffer[0]) == 'v' &&
+                            ((lc >= '0' && lc <= '9') ||
                              (c == '+' || c == '-' || c == '*' || c == '/' ||
                               c == '(' || c == ')' || c == '%' || c == '^' ||
                               c == '.' || c == '='));
@@ -735,6 +737,14 @@ bool erase_at(char* buffer, uint32_t* len, uint32_t* cursor, bool before) {
 bool text_is(const char* text, uint32_t len, const char* expected) {
     return text && len == cstr_len(expected) &&
            Frame::equal(text, len, expected, len);
+}
+
+bool text_ieq(const char* text, uint32_t len, const char* expected) {
+    if (!text || len != cstr_len(expected)) return false;
+    for (uint32_t i = 0; i < len; ++i) {
+        if (lower_ascii(text[i]) != expected[i]) return false;
+    }
+    return true;
 }
 
 void mark_type_name(uint8_t type, const char** name) {
@@ -780,9 +790,16 @@ void pop_utf8(char* url, uint32_t* len) {
 }
 
 bool is_scheme_buffer(const char* buffer, uint32_t len) {
-    return text_is(buffer, len, "http") || text_is(buffer, len, "https") ||
-           text_is(buffer, len, "ftp") || text_is(buffer, len, "ftps") ||
-           text_is(buffer, len, "file");
+    return text_ieq(buffer, len, "http") || text_ieq(buffer, len, "https") ||
+           text_ieq(buffer, len, "ftp") || text_ieq(buffer, len, "ftps") ||
+           text_ieq(buffer, len, "file") || text_ieq(buffer, len, "mailto") ||
+           text_ieq(buffer, len, "ws") || text_ieq(buffer, len, "wss");
+}
+
+bool is_url_dot_prefix(const char* buffer, uint32_t len) {
+    return text_ieq(buffer, len, "www") || text_ieq(buffer, len, "ftp") ||
+           text_ieq(buffer, len, "bbs") ||
+           text_ieq(buffer, len, "localhost");
 }
 
 bool url_terminator(const char* action, uint32_t len) {
@@ -894,8 +911,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     bool commit_phase) {
     Segment segments[kMaxSegments];
     bool complete = false;
+    char lower_buf[kMaxBuffer];
+    for (uint32_t i = 0; i < len; ++i) lower_buf[i] = lower_ascii(buffer[i]);
     uint32_t segment_count =
-        segment(buffer, len, segments, kMaxSegments, &complete);
+        segment(lower_buf, len, segments, kMaxSegments, &complete);
     /* v-mode (v123, v1+2) is not pinyin: show one plain segment instead of
      * pretending every digit is an incomplete syllable. */
     bool plain = true;
@@ -1092,15 +1111,15 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (is_candidate) {
         commit_phase = true;
     } else if (is_key || is_text) {
-        /* Uncommitted pinyin followed by "." (or a scheme name followed by
-         * ":") is an address, not a sentence: move it into the strip. */
+        /* Explicit URL prefixes ("www.", "ftp.", ...) or scheme names followed
+         * by ":" enter the URL strip; ordinary pinyin + "." precommits "。". */
         if (len > 0 && buffer[0] != 'v' && buffer[0] != 'V') {
             const char* typed = nullptr;
             uint32_t typed_len = 0;
             if (frame.event.text("text", &typed, &typed_len) &&
                 typed_len == 1) {
                 const char first = typed[0];
-                if (first == '.' ||
+                if ((first == '.' && is_url_dot_prefix(buffer, len)) ||
                     (first == ':' && is_scheme_buffer(buffer, len))) {
                     uint32_t out_len_url = 0;
                     for (uint32_t i = 0; i < len && out_len_url < kMaxUrl; ++i)
@@ -1114,15 +1133,28 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (text_is(action, action_len, "backspace")) {
             if (erase_at(buffer, &len, &cursor, true)) handled = true;
         } else if (text_is(action, action_len, "delete")) {
-            if (erase_at(buffer, &len, &cursor, false)) handled = true;
+            if (len > 0) {
+                erase_at(buffer, &len, &cursor, false);
+                handled = true;
+            }
         } else if (text_is(action, action_len, "left")) {
-            if (cursor > 0) {
-                --cursor;
+            if (len > 0) {
+                if (cursor > 0) --cursor;
                 handled = true;
             }
         } else if (text_is(action, action_len, "right")) {
-            if (cursor < len) {
-                ++cursor;
+            if (len > 0) {
+                if (cursor < len) ++cursor;
+                handled = true;
+            }
+        } else if (text_is(action, action_len, "home")) {
+            if (len > 0) {
+                cursor = 0;
+                handled = true;
+            }
+        } else if (text_is(action, action_len, "end")) {
+            if (len > 0) {
+                cursor = len;
                 handled = true;
             }
         } else if (text_is(action, action_len, "escape")) {
@@ -1175,7 +1207,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             for (uint32_t i = 0; i < incoming_len; ++i) {
                 const char c = lower_ascii(incoming[i]);
                 const bool ok =
-                    (ascii_alpha(c) || c == '\'') ||
+                    (ascii_alpha(c) || (i > 0 && c == '\'')) ||
                     (v_body && i > 0 &&
                      ((c >= '0' && c <= '9') || c == '+' || c == '-' ||
                       c == '*' || c == '/' || c == '%' || c == '^' ||
@@ -1188,7 +1220,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             if (pure && (action_len == 0 || shuangpin_consumed)) {
                 Buffer b(buffer, kMaxBuffer);
                 for (uint32_t i = 0; i < incoming_len; ++i)
-                    b.append(lower_ascii(incoming[i]));
+                    b.append(incoming[i]);
                 len = b.len;
                 cursor = len;
             }
@@ -1196,9 +1228,17 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     /* u-mode ("umumu") and the glyph filter ("`mu") are component codes, not
-     * pinyin; spelling correction would "fix" the leading u into ou. */
+     * pinyin; spelling correction would "fix" the leading u into ou. Skip
+     * correction when uppercase letters are present ("Zhang", "nihaoABC"). */
     const bool shape_mode = len >= 2 && (buffer[0] == 'u' || buffer[0] == '`');
-    if (g_auto_correct && len > 0 && !shape_mode)
+    bool has_upper = false;
+    for (uint32_t i = 0; i < len; ++i) {
+        if (buffer[i] >= 'A' && buffer[i] <= 'Z') {
+            has_upper = true;
+            break;
+        }
+    }
+    if (g_auto_correct && len > 0 && !shape_mode && !has_upper)
         correct(buffer, len, neighbour, neighbour_len, &correction);
 
     (void)display;

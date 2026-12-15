@@ -58,6 +58,7 @@ uint32_t g_continuation_len = 0;
 uint32_t g_trigram_len = 0;
 uint32_t g_collocation_len = 0;
 bool g_assets_loaded = false;
+bool g_enabled = true;
 
 bool g_use_user_bigram = true;
 bool g_use_continuation = true;
@@ -418,6 +419,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
 extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
+    g_enabled = true;
     g_use_user_bigram = true;
     g_use_continuation = true;
     g_use_trigram = true;
@@ -430,6 +432,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     MapView settings = MapView::of(root.get("settings"));
     if (!settings.valid) return PIME_OK;
     bool value = true;
+    if (settings.boolean("enabled", &value)) g_enabled = value;
     if (settings.boolean("user_bigram", &value)) g_use_user_bigram = value;
     if (settings.boolean("continuation", &value)) g_use_continuation = value;
     if (settings.boolean("trigram", &value)) g_use_trigram = value;
@@ -448,6 +451,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!out_len) return PIME_INVALID;
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
+    if (!g_enabled) return respond(out, cap, out_len, nullptr, 0, false);
 
     load_assets();
 
@@ -484,6 +488,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 
 PIME_EXPORT void pime_shutdown(void) {
     g_assets_loaded = false;
+    g_enabled = true;
     g_continuation_len = 0;
     g_trigram_len = 0;
     g_collocation_len = 0;

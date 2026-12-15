@@ -197,6 +197,7 @@ Mark decide(char mark, const char* before, uint32_t before_len,
         prev_codepoint(before, before_len, &prev);
         if (prev >= '0' && prev <= '9') {
             switch (mark) {
+                case '.': case ':':
                 case '-': case '/': case '+': case '*': case '=':
                 case '%': case '&': case '|': case '^': case '~':
                 case '_': case '$': case '<': case '>':

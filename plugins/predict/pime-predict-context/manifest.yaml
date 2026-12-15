@@ -1,6 +1,6 @@
 description: 预测：用户二元组、接续表、三字搭配、字符搭配、末字续字五档联想
 id: pime-predict-context
-version: 1.2.1
+version: 1.3.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -26,6 +26,7 @@ limits:
   max_frame_bytes: 65536
 budget: { sync_us: 60, async_ms: 20 }
 settings:
+  - { key: enabled, type: bool, default: true, label: 上下文联想, description: 上屏后根据前文推荐后续词语, scope: general, order: 50 }
   - { key: max_candidates, type: int, default: 5, min: 1, max: 12 }
   - { key: user_bigram, type: bool, default: true }
   - { key: continuation, type: bool, default: true }

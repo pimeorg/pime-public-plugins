@@ -36,6 +36,8 @@ constexpr uint64_t kKeyOemMinus = 189;
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
 uint32_t g_page_size = 5;
+enum EnterAction { kEnterRaw = 0, kEnterCandidate = 1, kEnterClear = 2 };
+int g_enter_action = kEnterRaw;
 bool g_commit_on_enter = true;
 bool g_commit_raw = true;
 bool g_show_labels = true;
@@ -193,6 +195,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("commands");
     if (reply.command == 0) {
         w.array(0);
+    } else if (reply.command == 4) {
+        w.array(2);
+        cmd_set_composition(w, "", 0, 0);
+        cmd_hide_candidates(w);
     } else {
         w.array(1);
         if (reply.command == 1) {
@@ -214,6 +220,7 @@ extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_page_size = 5;
+    g_enter_action = kEnterRaw;
     g_commit_on_enter = true;
     g_commit_raw = true;
     g_show_labels = true;
@@ -230,6 +237,16 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     if (settings.boolean("commit_raw", &value)) g_commit_raw = value;
     if (settings.boolean("show_labels", &value)) g_show_labels = value;
     if (settings.boolean("show_comments", &value)) g_show_comments = value;
+    const char* enter_text = nullptr;
+    uint32_t enter_len = 0;
+    if (settings.text("enter_action", &enter_text, &enter_len)) {
+        if (same(enter_text, enter_len, "candidate"))
+            g_enter_action = kEnterCandidate;
+        else if (same(enter_text, enter_len, "clear"))
+            g_enter_action = kEnterClear;
+        else
+            g_enter_action = kEnterRaw;
+    }
     return PIME_OK;
 }
 
@@ -328,10 +345,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         commit = total > 0;
         raw_fallback = !commit;
     } else if (is_key && same(action, action_len, "enter")) {
-        /* Enter finishes the preedit exactly as typed, never a candidate:
-         * Space is the key that picks. The candidate list still decides
-         * paging, so the raw fallback is not limited to "no candidates". */
-        raw_fallback = g_commit_on_enter;
+        if (g_enter_action == kEnterClear) {
+            reply.handled = has_composition || total > 0;
+            reply.command = reply.handled ? 4 : 0;
+            reply.page = 0;
+            return respond(out, cap, out_len, reply);
+        }
+        if (g_enter_action == kEnterCandidate) {
+            commit = total > 0;
+            raw_fallback = !commit && g_commit_on_enter;
+        } else {
+            raw_fallback = g_commit_on_enter;
+        }
     } else if (is_key && same(action, action_len, "digit")) {
         /* v-mode keeps digits literal: "v1234" is a number/expression, not a
          * candidate selection. The digit reached the parser as text. */
@@ -390,6 +415,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 
 PIME_EXPORT void pime_shutdown(void) {
     g_page_size = 5;
+    g_enter_action = kEnterRaw;
     g_commit_on_enter = true;
     g_commit_raw = true;
     g_show_labels = true;

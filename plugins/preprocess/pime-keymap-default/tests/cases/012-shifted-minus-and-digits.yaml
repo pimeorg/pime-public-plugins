@@ -1,0 +1,10 @@
+name: shifted-minus-and-digit-not-mapped
+steps:
+  - event: { type: key, keycode: 189, modifiers: 1, action: 0, text: "_" }
+    expect:
+      handled: false
+      workspace: []
+  - event: { type: key, keycode: 50, modifiers: 1, action: 0, text: "@" }
+    expect:
+      handled: false
+      workspace: []

@@ -39,8 +39,9 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 
 bool g_enabled = true;
 bool g_chinese_quotes = true;
-bool g_corner_braces = false;
-bool g_multi_char = false;
+enum BraceStyle { kBraceAscii = 0, kBraceCorner = 1, kBraceFullwidth = 2 };
+int g_braces = kBraceAscii;
+bool g_multi_char = true;
 
 enum Mode { kSmart = 0, kFull = 1, kHalf = 2 };
 int g_mode = kSmart;
@@ -53,11 +54,27 @@ struct Mapping {
 const Mapping kMappings[] = {
     {',', "，"}, {'.', "。"}, {'?', "？"}, {'!', "！"}, {':', "："},
     {';', "；"}, {'(', "（"}, {')', "）"}, {'[', "【"}, {']', "】"},
-    {'\\', "、"}, {'~', "～"}, {'@', "＠"}, {'#', "＃"}, {'$', "￥"},
-    {'%', "％"}, {'^', "＾"}, {'&', "＆"}, {'*', "＊"}, {'-', "－"},
-    {'_', "＿"}, {'+', "＋"}, {'=', "＝"}, {'|', "｜"}, {'/', "／"},
-    {'`', "｀"}, {'<', "《"}, {'>', "》"},
+    {'\\', "、"}, {'~', "～"}, {'$', "￥"}, {'`', "·"}, {'<', "《"},
+    {'>', "》"},
 };
+
+const Mapping kFullOnlyMappings[] = {
+    {'@', "＠"}, {'#', "＃"}, {'%', "％"}, {'^', "＾"}, {'&', "＆"},
+    {'*', "＊"}, {'-', "－"}, {'_', "＿"}, {'+', "＋"}, {'=', "＝"},
+    {'|', "｜"}, {'/', "／"},
+};
+
+char ascii_lower_ch(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool text_iequal(const char* text, uint32_t len, const char* expected) {
+    if (!text || len != cstr_len(expected)) return false;
+    for (uint32_t i = 0; i < len; ++i) {
+        if (ascii_lower_ch(text[i]) != expected[i]) return false;
+    }
+    return true;
+}
 
 bool blocked_action(const char* action, uint32_t len) {
     return text_equal(action, len, "space") || text_equal(action, len, "enter") ||
@@ -72,23 +89,35 @@ bool blocked_action(const char* action, uint32_t len) {
 }
 
 bool is_scheme(const char* text, uint32_t len) {
-    return text_equal(text, len, "http") || text_equal(text, len, "https") ||
-           text_equal(text, len, "ftp") || text_equal(text, len, "ftps") ||
-           text_equal(text, len, "file");
+    return text_iequal(text, len, "http") || text_iequal(text, len, "https") ||
+           text_iequal(text, len, "ftp") || text_iequal(text, len, "ftps") ||
+           text_iequal(text, len, "file") || text_iequal(text, len, "mailto") ||
+           text_iequal(text, len, "ws") || text_iequal(text, len, "wss");
+}
+
+bool is_url_dot_prefix(const char* text, uint32_t len) {
+    return text_iequal(text, len, "www") || text_iequal(text, len, "ftp") ||
+           text_iequal(text, len, "bbs") ||
+           text_iequal(text, len, "localhost");
 }
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, bool quote,
-                    bool quote_valid, const char* text, uint32_t text_len,
+                    bool quote_valid, bool squote, bool squote_valid,
+                    const char* text, uint32_t text_len,
                     bool handled, bool precommit = false) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
+    const uint32_t state_fields =
+        (quote_valid ? 1u : 0u) + (squote_valid ? 1u : 0u);
+    w.map(state_fields);
     if (quote_valid) {
-        w.map(1);
         w.key("quote_open");
         w.boolean(quote);
-    } else {
-        w.map(0);
+    }
+    if (squote_valid) {
+        w.key("squote_open");
+        w.boolean(squote);
     }
     w.key("workspace");
     w.map(0);
@@ -115,8 +144,8 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
     g_chinese_quotes = true;
-    g_corner_braces = false;
-    g_multi_char = false;
+    g_braces = kBraceAscii;
+    g_multi_char = true;
     g_mode = kSmart;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
@@ -131,8 +160,14 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
         g_chinese_quotes = text_equal(quotes, quotes_len, "chinese");
     const char* braces = nullptr;
     uint32_t braces_len = 0;
-    if (settings.text("braces", &braces, &braces_len))
-        g_corner_braces = text_equal(braces, braces_len, "corner");
+    if (settings.text("braces", &braces, &braces_len)) {
+        if (text_equal(braces, braces_len, "corner"))
+            g_braces = kBraceCorner;
+        else if (text_equal(braces, braces_len, "fullwidth"))
+            g_braces = kBraceFullwidth;
+        else
+            g_braces = kBraceAscii;
+    }
     const char* mode = nullptr;
     uint32_t mode_len = 0;
     if (settings.text("mode", &mode, &mode_len)) {
@@ -182,7 +217,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                                (c >= 'A' && c <= 'Z') ||
                                (c >= '0' && c <= '9');
             const bool excluded =
-                c == '\'' || c == '.' ||
+                c == '\'' ||
+                (c == '.' && comp_len > 0 && is_url_dot_prefix(comp, comp_len)) ||
                 (c == ':' && comp_len > 0 && is_scheme(comp, comp_len));
             bool v_operator = false;
             if (comp_len > 0 && (comp[0] == 'v' || comp[0] == 'V')) {
@@ -197,7 +233,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
             uint64_t modifiers = 0;
             frame.event.uint("modifiers", &modifiers);
-            const bool shortcut = (modifiers & (1ull | 2ull | 8ull)) != 0;
+            /* Shift (1ull) produces '!', '?', ':', '"', '_' etc.; only
+             * Ctrl/Alt/Meta (2|4|8) are host shortcuts. */
+            const bool shortcut = (modifiers & (2ull | 4ull | 8ull)) != 0;
             const char* action = nullptr;
             uint32_t action_len = 0;
             span_text(
@@ -205,8 +243,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 &action, &action_len);
             if (!alnum && !excluded && !v_operator && !shortcut &&
                 action_len == 0 && c > 0x20 && c < 0x7F) {
-                return respond(out, cap, out_len, false, false, nullptr, 0,
-                               false, true);
+                return respond(out, cap, out_len, false, false, false, false,
+                               nullptr, 0, false, true);
             }
         }
     }
@@ -221,11 +259,15 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool strip_on =
         frame.root.text("strip", &strip_text, &strip_length) && strip_length > 0;
     if (strip_on)
-        return respond(out, cap, out_len, false, false, nullptr, 0, false);
+        return respond(out, cap, out_len, false, false, false, false, nullptr,
+                       0, false);
 
     MapView state = MapView::of(frame.root.get("state"));
     bool quote_open = false;
     const bool has_quote = state.valid && state.boolean("quote_open", &quote_open);
+    bool squote_open = false;
+    const bool has_squote =
+        state.valid && state.boolean("squote_open", &squote_open);
 
     const char* type = nullptr;
     uint32_t type_len = 0;
@@ -233,47 +275,53 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool is_text = has_type && text_equal(type, type_len, "text");
     const bool is_key = has_type && text_equal(type, type_len, "key");
     if (!g_enabled || (!is_text && !is_key) || g_mode == kHalf)
-        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
 
     /* The host marks keys it routed as raw input (an apostrophe used as a
      * pinyin syllable separator); those are never rewritten. */
     bool literal = false;
     if (frame.event.boolean("literal", &literal) && literal)
-        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
 
     /* Shift is how "?" ":" and friends are typed, so only Ctrl/Alt/Meta
      * release the key (the host owns those shortcuts). */
     uint64_t modifiers = 0;
     if (frame.event.uint("modifiers", &modifiers) && (modifiers & ~1ull) != 0)
-        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
 
     const char* action = nullptr;
     uint32_t action_len = 0;
     span_text(frame.workspace_value("plugin/pime-keymap-default/action"), &action,
               &action_len);
     if (blocked_action(action, action_len))
-        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
 
     const char* raw = nullptr;
     uint32_t raw_len = 0;
     if (!frame.event.text("text", &raw, &raw_len) || raw_len != 1)
-        return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
 
     const char input = raw[0];
 
     if (composing_body) {
-        if (input == '\'' || input == '.')
-            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
-                           false);
+        if (input == '\'' ||
+            (input == '.' && is_url_dot_prefix(composition, composition_len)))
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false);
         if (input == ':' && is_scheme(composition, composition_len))
-            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
-                           false);
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false);
         if (composition[0] == 'v' || composition[0] == 'V') {
             switch (input) {
                 case '+': case '-': case '*': case '/': case '%': case '^':
                 case '(': case ')': case '.': case '=':
                     return respond(out, cap, out_len, quote_open, has_quote,
-                                   nullptr, 0, false);
+                                   squote_open, has_squote, nullptr, 0, false);
                 default:
                     break;
             }
@@ -303,55 +351,68 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     if (input == '"' || input == '\'') {
         if (!g_chinese_quotes || !full_width())
-            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
-        const char* text = nullptr;
-        uint32_t text_len = 0;
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false);
         if (input == '"') {
-            text = quote_open ? "”" : "“";
-            text_len = 3;
-        } else {
-            text = quote_open ? "’" : "‘";
-            text_len = 3;
+            const char* text = quote_open ? "”" : "“";
+            return respond(out, cap, out_len, !quote_open, true, squote_open,
+                           has_squote, text, 3, true);
         }
-        return respond(out, cap, out_len, !quote_open, true, text, text_len, true);
+        const char* text = squote_open ? "’" : "‘";
+        return respond(out, cap, out_len, quote_open, has_quote, !squote_open,
+                       true, text, 3, true);
     }
 
-    if ((input == '{' || input == '}') && full_width()) {
+    if ((input == '{' || input == '}') && g_braces != kBraceAscii &&
+        full_width()) {
         const char* text = nullptr;
-        if (g_corner_braces)
+        if (g_braces == kBraceCorner)
             text = input == '{' ? "「" : "」";
         else
             text = input == '{' ? "｛" : "｝";
-        return respond(out, cap, out_len, has_quote, has_quote, text, 3, true);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, text, 3, true);
     }
 
     if (g_multi_char && input == '^' && full_width())
-        return respond(out, cap, out_len, has_quote, has_quote, "……", 6, true);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, "……", 6, true);
     if (g_multi_char && input == '_' && full_width())
-        return respond(out, cap, out_len, has_quote, has_quote, "——", 6, true);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, "——", 6, true);
 
     for (const Mapping& entry : kMappings) {
         if (entry.input != input) continue;
         if (!full_width())
-            return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0,
-                           false);
-        return respond(out, cap, out_len, has_quote, has_quote, entry.output,
-                       cstr_len(entry.output), true);
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false);
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, entry.output, cstr_len(entry.output), true);
     }
-    return respond(out, cap, out_len, quote_open, has_quote, nullptr, 0, false);
+    if (g_mode == kFull) {
+        for (const Mapping& entry : kFullOnlyMappings) {
+            if (entry.input != input) continue;
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, entry.output,
+                           cstr_len(entry.output), true);
+        }
+    }
+    return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                   has_squote, nullptr, 0, false);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
                                       uint32_t cap, uint32_t* out_len) {
     if (!out_len) return PIME_INVALID;
-    return respond(out, cap, out_len, false, false, nullptr, 0, false);
+    return respond(out, cap, out_len, false, false, false, false, nullptr, 0,
+                   false);
 }
 
 PIME_EXPORT void pime_shutdown(void) {
     g_enabled = true;
     g_chinese_quotes = true;
-    g_corner_braces = false;
-    g_multi_char = false;
+    g_braces = kBraceAscii;
+    g_multi_char = true;
     g_mode = kSmart;
 }
 

@@ -12,4 +12,4 @@ plugins:
   - { id: pime-english-translate, after: pime-english-parse, role: translate,
       settings: { max_candidates: 12 } }
   - { id: pime-clipboard, after: pime-english-translate, role: predict }
-  - { id: pime-candidates-format, after: pime-clipboard, role: format, settings: { page_size: 6 } }
+  - { id: pime-candidates-format, after: pime-clipboard, role: format, settings: { page_size: 5 } }

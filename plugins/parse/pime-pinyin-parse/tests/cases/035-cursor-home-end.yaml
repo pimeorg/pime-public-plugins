@@ -1,0 +1,23 @@
+name: cursor-home-end-and-url-dot
+steps:
+  - event: { type: key, keycode: 36, modifiers: 0, action: 0 }
+    workspace:
+      plugin/pime-keymap-default/action: home
+    state: { buf: nihao, cur: 5 }
+    expect:
+      handled: true
+      state: { buf: nihao, cur: 0 }
+      commands:
+        - { type: set_composition, text: nihao, cursor: 0 }
+  - event: { type: key, keycode: 35, modifiers: 0, action: 0 }
+    workspace:
+      plugin/pime-keymap-default/action: end
+    expect:
+      handled: true
+      state: { buf: nihao, cur: 5 }
+      commands:
+        - { type: set_composition, text: nihao, cursor: 5 }
+  - event: { type: key, keycode: 190, modifiers: 0, action: 0, text: "." }
+    expect:
+      handled: false
+      state: { buf: nihao, cur: 5 }

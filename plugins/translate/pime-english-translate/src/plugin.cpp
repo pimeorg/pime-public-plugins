@@ -391,6 +391,9 @@ bool has_vowel(const char* text, uint32_t len) {
  * word (letters plus a vowel). Pure abbreviations such as `nh`/`zsh` stay
  * Chinese-only. */
 bool mixed_eligible(const Frame& frame, const char* typed, uint32_t len) {
+    if (len > 0 && typed[0] >= 'A' && typed[0] <= 'Z' &&
+        ascii_word(typed, len))
+        return true;
     if (len < kMixedMinLength || !ascii_word(typed, len) ||
         !has_vowel(typed, len))
         return false;
@@ -519,6 +522,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Candidate merged[kMaxMerged] = {};
     uint32_t merged_count = 0;
     if (chinese && english_count > 0) {
+        const bool leading_upper =
+            typed_len > 0 && typed[0] >= 'A' && typed[0] <= 'Z';
         bool english_added = false;
         for (uint32_t i = 0; i < english_count; ++i)
             if (!same_text(g_candidates[i], typed, typed_len))
@@ -526,7 +531,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         /* Only the raw duplicate: leave the Chinese view untouched so format
          * keeps its usual list and rank's index mapping stays valid. Nothing
          * was supplemented, so the event is not handled either. */
-        if (english_added) {
+        if (english_added || leading_upper) {
             const uint32_t chinese_count =
                 read_chinese(frame, upstream, kMaxUpstream);
             /* A pinyin abbreviation (`benj`, `key`, `wom`) always keeps the
@@ -534,9 +539,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
              * a completion people type; a lone rare proper noun does not
              * (`tij` -> Tijuana stays behind the Chinese list). */
             const bool strong =
-                !pinyin_abbreviation(frame) &&
-                (g_exact_hit ||
-                 g_best_completion_freq >= kMixedMinWordFrequency);
+                leading_upper ||
+                (!pinyin_abbreviation(frame) &&
+                 (g_exact_hit ||
+                  g_best_completion_freq >= kMixedMinWordFrequency));
             const uint32_t head = strong ? kMixedEnglishHead : 0;
             merged_count = merge_english(upstream, chinese_count, g_candidates,
                                          english_count, head, merged);
