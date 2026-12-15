@@ -1,15 +1,10 @@
--- pime-clipboard: clipboard history kept by the plugin.
+-- pime-clipboard: clipboard history, smart search, classification and retention.
 --
--- The host owns the platform clipboard and the byte cache: it reads every
--- enabled format, writes assets under its data directory, and forwards a flat
--- percent-encoded record on UPDATE. The plugin owns the ordered history,
--- classification, filtering, notes/edits and retention.
---
--- Wire record: k=v&k=v, values percent-encoded. UPDATE carries op=add plus the
--- capture fields; COMMAND (action 7) carries op=<mutation>; candidate labels
--- carry the same flat record minus the payload. A commit sentinel
--- (\x1ePIMECLIP1&op=paste&...) asks the host to put the entry back on the
--- clipboard instead of inserting it as text.
+-- The host owns platform clipboard access, byte assets and offline OCR: it
+-- reads enabled formats, writes assets under its data directory, and forwards
+-- flat percent-encoded records on UPDATE / COMMAND. The plugin owns ordered
+-- history, taxonomy, secret masking, multi-token + pinyin-initial search,
+-- notes/edits, tab counts and retention.
 
 local settings = {
   enabled = true,
@@ -19,6 +14,7 @@ local settings = {
   inline_chars = 2048,
   capture_text = true,
   capture_images = true,
+  ocr_images = true,
   capture_files = true,
   max_image_mb = 32,
   secret_mode = "mask",
@@ -39,34 +35,272 @@ local settings = {
 
 local KEY = "history"
 local MAX_EMIT = 200
+local cached_raw = nil
+local cached_history = nil
 
--- ---- flat record coding ---------------------------------------------------
+-- ---- CJK pinyin initials table (U+4E00..U+9FA5) ---------------------------
 
-local function unreserved(byte)
-  return (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or
-         (byte >= 97 and byte <= 122) or byte == 45 or byte == 95 or
-         byte == 46 or byte == 126
+local HANZI_INIT = table.concat({
+  "ydkqsxhwzssxjbymgcczqpssqbycdscdqldylybsgjgypzjjfgcclzzbwdwzdljpfjanwjjtmyyzwzhflyppqhgccyhymjqy",
+  "xxgjx.sdsjnjjsmhml.rxyfsnqsyzzqlgqllyjlgyzssecykyyhqwjssggyxyqyjtwkdjhychmyxjtlxjyqbyxdldmrrjjwy",
+  "srldzjpcbzjjbrcfslbczstzfxxthtrqggbdlyccscymmrfcyqzpwwjjffcrwfdfzqpyddwyxkyjawjffxjpdftzyhhycysw",
+  "ccyqsclcxxwzcxnbgnnxbxlzsqcbsgpysczdhmdzbqbzcwdzzyytzhbtsyyfzgntnxqywqykbphglxgybfmjebjhhgqtjcys",
+  "xstkzglyckglysmzxyalmeldccxgzyrcxsdltjzcqkcnnjwhjczzcqljststbnxbtyjceqxgkwjyflzqlyhjqspsfxlfpbys",
+  "xxxydcczylllsjxfhjxpjbcffyabyxbcczbjyclwlczggbtssmdtjcxpthyqtgjjhcjfzkjzjqnlzwlslhdzbwjncjzyzsqn",
+  "ycqynzcjjwybrtwpyftwexcskdzctbxhyzcayjxzcfbzzmjyxxcdczottbzljwfcksssxfyrlnyjmbdthjxsqjccsbxrytsy",
+  "fbjdztgbcnclcyzzpsacyzcscjcshzqydxlbpjllmqxtydzxsqjtzpxlcglqccwjbhctdjjsfxjejjzlbgxsxjmyjjqpfzas",
+  "yjncydjxkjcdjszcbartcclnjqmwnqnclllkbdbzzsyhqcltwlccxshllzntylnewyzyxczxxgdkdmtcedeqtsyys.d.d..s",
+  "d.j.hrwnqlsbglxhlgtgxbqjdz.yjsjyjcjmrnymgrcjczgjmzmgxmmryxkjnymsgmzzymklfxmbdtgfbhcjykylpfmdxlqj",
+  "jsmtqgzsjlqdldgjycalcmzcsdjllnxdjffffjczfmzffpfkhkgdpqxktacjdhhzdddrrcfqyjkqccwjdxhwjlyllzgcfcqd",
+  "smlzpbjjplsbcjggdckkdezsqsckjgcgkdjtjllzycxklqscgjcltfpcqczgwbjcqsdjjbyjhsjddwgfsjgdkccctjlpjpkc",
+  "gqjhzzljplgcgjjthjjyjzccmlzlyqbgjwmljkxzdznjqsyzmljlljkywxmkjlhskjgbmclyymkxjqlbmclkmdxxkwyxwslm",
+  "lpsjqjcqxyqfjtjdxmxxllcrqbsyjbgwylxggbccxpjtgpepfgdjgbhbnsfjyzjkjkhxqfgqckfhygkhdgllsdjjxpqykybn",
+  "qsxqnszswhbsxwhxwbczxdmndjblbkbbzklylxgwxjjwaqzmywsjqlcjxxjqwjeqxscwetlzalyyysdzpyqyscmtlshtzcfy",
+  "cyxyljxdcjjagyslcllyyysglrqq.ldxzsccccadycjysfsgbfrlszqsbxxpsjwsdrckgjlgdkzjzbdktcsyqpyhstcldj.h",
+  "mymcgxyzhjdctmhltxzxylamohyjcltyfbqqgbfbdfehtksqhzywwcnxxcdwhhwgyjlegwdmcwgfjhcsntfydolbywhqwesj",
+  "pwnmlrydzsztxyqpzgcwxhnxpyxshmdqjgztdppbfyhzhhjyfdzwkgkzbldntsxhqeegzdylzmmzyjzkszxhhkhtxexxgyly",
+  "apsthxdwhzydpxagkydxbynhxkd.jnmyhylpmgocslnzhkxxlbzzlbmlsfbhhgcgyyggbhscyajtdwlxtzqcwzydqdqm.gd.",
+  "llszhlsjzwfjhqswscelqazynytlsxthazgkzzsdhlacqtwwcsgqqtddwzbcchyqzflxpslzygpzsznglydqtbdlxjtctajd",
+  "kywnsyzljhhdzcwngyzyomhychhhxhjkzwsxhdyxlyscqydpclyzwmyp.kxyjlkzhtyhaxqsyshxasmchkdscrswjpwqsgzj",
+  "lwwschs.hsqnhzsegndaqtbaalzzmsstdqjcdktccjaxplggxhhgoxzcxpdmmhldgtybysjmxhmrzplxjzckzxshflqxccdh",
+  "xezfchzccdjtcjyxqhlxdhypjqxnlsyydzozjnhxqezysjyayxkypdghddxsppyzndlthrhxydpcjjhtcxmctlhbynyymhzl",
+  "lhnxmylllpdcppxhmxdkycyrdltxjchhznxclcclylnzsxzjzzlnn.lghyqsnjhxyntttkyjpychhyegkcttwlgqrlggtgty",
+  "gyhpyhylqyqgcwyqkpyyyttttlhyhlltyttsplkyzwgtwgpydqqzzdqxskcynmjjzzbxyqmjrtffbtkhzkbjdjjkdjjtlbwf",
+  "zpbtkqtztgpdgntpjyfalqmkgxfdclzfhzclllladpmxdjhlcclgyhdzfgyddgcyyfgydxkssebdhykdkdkhnaxxybpbyyhx",
+  "ccgabfqyjjdmljcsjzllpchbsxgjyndybyqspqwjlzksddtaccbkzdszypjzqsjnkktknjdjgyepgtlfyqkasdntcyhblgdz",
+  "hbbydmjrygkzyheyybcmcdtyfzjjfgcjpljhldwxjjkytcyksssmtwcttqzlpbszdtwzxgzagyxtywxlhlcpbclloqmmzssl",
+  "cmbjqsdzkydczxgqjdsmcytzqqlwzqzxssfpkdfqmddzdsddtdwfhtdyzjaqjqktpbdjyyxtljhdrqxlxhaydhrjlklytwhl",
+  "lrllrcxylbwsrszzsymkzzhhkyhxksmcsyzgcjfbzbsqlfcxxxnxkxwymsddyq.ggqmmyhcdcttfgyyhgsttttbykjdhkyjb",
+  "elhdypjqnfxfdqkzhqksbyjtzbxhfdxbdaswhawajldyjsfhbldnndnqjtjnchxfjsrfwhzfmdrfjyhwzpdjkzyjymfcjzny",
+  "nxfbytfyfwygdbnzzzdnytxyemmqbsqehxfzmbmflzzsrsymjgsxwzjsprydjsjgxhjjdljjynzzjxhgjkymlpeyycsysgqz",
+  "swhwlyrjlpxslcxmfsmwkcctnxnynpnjszhdzeptmmwywayysywlxjqzqxzdclaeelmcpjpclwbxsqhfwwtffjtnqjhjjdxh",
+  "wlbycnfjlnlkyyjldxhhycstdywncjtxywdrmdrqhwqcmfjdpzmhmayxjwmyzqsxdlmrspwwchajbxtgcypxyyrrclmpamgk",
+  "qjszyjrmyjsnxtplnbappypylxmyzkynldgyjzczhnlmzhhanqmpgwqtzmxxmllhgdzxyhxkrxycjmffjyhjfsbssqlhxndy",
+  "cannmtcjcyprrnytyqnyymbmsxndlylysljnlqyshqmllyclzjjjkymzcsfbzxxmstbjgnxyzhlsnmcqscyznfzlxbrnnnyl",
+  "mnrtgzqysatswryhyjzmzdhzgzdwybsscskxsyhytsxgcqgxzzbhyxjscrhmkkbsczjyjymkqhzjfnbhmqhysnjnzybknqmc",
+  "jgqhwlsnzswxkhljhyybqcbfcdsxdldspfzfskjjzwzxsddxjseeegjscssmgclxxhwwyllylwwwgydkzjgggtggsycknjwn",
+  "jpcxbjjtqtjwdsspjxzxnzxwmelptfsxtllxcljxjjljsxctnswxlahhlyqrwhsycsqrybyaywjejqfwqcqqcjqgxaldbzzy",
+  "jgkgxpltqyfxjltpadkyqhpmatldpdzkxmtxybhblefxdleegqdymsawhzmlftwyqxlyjzljeeyxbqqffnlyxrdsctgjgxyw",
+  "lkllxqkcctlhjlqmkkcgcyygllljdzgydhzwxbysjbzjdzgyzzhywyfqytysdzyezzlymhjjhtsmqmyzlkyywzcsrkqyqltc",
+  "xwcdrjklwsqzwbdcqyncjsrszjlkcdcdtlzzzacqqwzddxyplxcbqjylzlllqdtzjgyjyjzyxnyyynxjxjgdazwyrdljyyyr",
+  "jlglldhxjcykywnqcclddnyyykyckczhjxcclgzqjgjwggcqqjysbzzhyjxj.xjfzbsbdsfnsfpzxhdwztdmpptflzzbzdmy",
+  "ypqjrsdzsqzsqxbdgdpzswdwcsjzgmzhzzmwwfybpdgphtmjthzsmmbgzmbzjcfzhfzbbzmqcfmbcmcjxlgpnjbbxgyhyyjg",
+  "ptzgzmqbqdcgybjxlwzkydpdymgcftpfxyztzxdzxtgkmtybbclbcaskytssqyymscxfjeglsllszbqjjjaklyldlycctsxm",
+  "cwfgkkbqxlllljyxtyltyxytdpjhnhgnkbyqnfjyyzbyyessessgdyhfhwtcjbsdzjtfdmxhcnjzymqwsrxjdzjqpdqbbsdj",
+  "ggfbkjbxdgjhmgwjjjgdllthzhhyyyyyhsxwtyyyccbdbpypzyccztjpzywcbdlfwzcwjdxxhyhlhjczxjtcclcdpxdjczcz",
+  "lyxjjsjbhfxwpywxzptdzzbdccjhjhmlxbjxxbylrddgjrrctttgqsczwmlfytmwzcwjwxjywczksbzqccttqnhxnkxxkhkf",
+  "htswoccjybcmpzzyjbnnzpbtghcdlscddydyfjpxyngfxbyqxcbhxcbsstyzdm.ysnxsxlhkmzxlthdhkghxjsshqyhhcjyx",
+  "glhzxcsnhekdtgqxqypkdheqtykcnymyyypkqystkxzlthhqtbyqhxbmyhsqckwwyllhcnylnneqxqwmcfbdccmljggxdqkt",
+  "lxkgnqcdgzjwyjjlxhhqtttnwchhxcxwheszjydjccdbqcdgdnyxzdhcqrxcbmztqcbxwgqwytbxhmbymykdyecmqkyaqyng",
+  "ycslfykkqgyssqyshjgjcnxkzycxsbkyxhyylstycxqthysmgscpmmgcccccmtztasmgqzjhklosqylswtmqsyqkczljqqyp",
+  "lcycztcqqpbbqjzclpkhqdyyxxdtdddsjcxffllchqxmjlwcjcxtspycxndtjshjwxdqqjckxyamylsjhmlalygxcyydmamd",
+  "jmlmcznnyybzkkyflmchcmlhxrcjjhsylnmtjgzzgywjxsrxcwjgcqhqzdqjdzjjzkjkgdzqgjjyjylhzhhcdqhhhestmhlf",
+  "sbdjjyyshfyssczqlpbdrfrztzdkwkgsccgkwdqzrkmsynbcrcqbjyfaxpzkedzcjykbcjwgyjbqdzywnyszptdkzpfpbazt",
+  "klqyhbbzpnbptyzzybhnydcpjmmcycqmzjbzzdcmnlfpbplngqjtbttnjzpzbbdnjkljqylnbzqhksjznggqsczkcxchpzsn",
+  "bcgzkddzqanzgjkdntlzldwjljzlywtxndjzjhxyatncbgtzcsskmnjpjytsrwxcpjwjjtkctzplbhsnjzsyjbwbzyzlstls",
+  "bjhdwwqpslmmbbjdwajyzccjtbnnrzwqxcdslqgdsdpdzhjtqqpsqlyyjzlgnhszlctcbjtktyczjtqkbpjlgmjzdmxsgpyn",
+  "jkjjyyknhrcwszxmtncszzyxybyhyzaxywkcjdllckjjtjhgcxdxyqyczbywblwqcglzgjgqrqcczssbcrbcskydznljsqgx",
+  "ssjmecnstjtpbdlthnwhqwqtzexnqczgwesgssbybstscsjccgbfsdcszlccglllzgczqthcnmjgyzaznmckcmtjmmzckbjy",
+  "gqljyjppldxrgzyxccsnhshgdznlzhzjjcddcbcjslbfqbczztpqdnhxljcthqwjgylnlszzpcjdscqqhjqkdxjpbajyemsm",
+  "jtzdxlcjyryynhjbngzjkmjxltbsllrtpylcsznxjhllhyllqqzqljymrcwcxsljmczltzldwdjjllnzggjxppskyggggbfz",
+  "pdkmmghcxmcedxjmcjsdycabxjdlnbcddygskydjtxdjjyxmsaqazdcfslqxyjsjzdlblxxwxqqzbjzlfbblylmdsljhxjyz",
+  "jwtdjcyfqzqzzdzsxzzqlzcdzfchwspympqzmlpplffxjjnzzylsj.yqzfpfzksywjjjhrdjzzxtxxglghtdxcskyswmmtcw",
+  "ybazbjkshfhgcxmhfqhyxxyzftsjyzbxyxpzlchmzmbxhzzssyfdmncwdabazlxktzshhxkkjjzjsthygxsxyyhhhjwxkzxs",
+  "sbzzwwhhc.tzzzpjxsnxqdjgzyzawllcwxzfxgyxyhxmkyyswsqmnlnaycyspmjkhwcqhylajjmzxhmmcnzhbhxclxtjpltx",
+  "yjhdyylttxfszhyxxsjbjyayrsmxyblckdlyhlxrlnllstyzyyqygyhhsccsmcctzcxhyqfbyyrpfflfqtntszllzmhwtcjq",
+  "yzwtllmlmpwmbzss.zrbpdddlgjjbxccsrzqqwgwcsxfwzlxccrbtdzmcyggddqsgtjmwljmymmsyhfbjdgyxccpshxczcsb",
+  "sjwjgjmpmwaffyfnxhydxzylremzgzcyhsszdlhjcsqfzxxkptxzgxjjgbmxyysnbtdlbnlhbfzdcyfbmgqrrmsszxysgtzn",
+  "nyddzcdgbjafjbdknzblcsszpfgzycjszlmlrzzbzzldl.ylysxsqcqlyxzlsgkbrxbrbzcxcxzjzeeyfgklzlyyhgysgzlf",
+  "jhgtgwkraaqtzkzqtsshjjxdcmz.yjlzyrzdqqhgjzxsscbtgjbbfrtjxllfqwjgslqtymblpzdjtzagbdhzzebgjhwnjtjx",
+  "lksqfsmwlqdqysjtxkrscfwjlbxfdzlljtllqblcqmqqcgcdfpbbhzczjlpyygjdtgwdqfczqyyyqysrclqzfklzzzgffcqn",
+  "wglhjycjjcclqzzejbjzzbpdccmhjgxdqdgdlzj.fgpsytsdyfhwdjzhysxyycjcyhzwpbygxrylybhkjksfxtjjmmchhllt",
+  "nyymsxxyzpyjjycsyzwmdjjkqyrhllqxpsgtlwycljscbxjyzbnmlrgjjtyzbsyzmsjyjhgfzqmsyxrszcwtlrtqzsstkxgq",
+  "ggsptgcdnjsgcqcqhmxggztqydjkzdlbzsdglhyqgggthsscpyhjhhgnygkggcmjdzllcccxqsftgzslllmlcskctbljzzsz",
+  "mmnytpzsxqhjcjyqxyexzqzcpshgzzysxcdfgmwqrllqxrfztlysdctmjcsjjdhjnxtnrzczfqrhqgllgcxszzjdjlxcytsj",
+  "tlnyxhszxcgjzyqpylfhdjsbpcczgjjjqzjqdybssllcmyttmqtbhjlnnygkynqyqmzgcjkpdcgmyzhqllsllclmholzgdyl",
+  "fzsljcqzlylzcjeshnyllqxgjxlyjyyyxnbcljsswcqqcjyllcldqyllzllbnylgqchxyyqoxccqkyjkxhyklksxeqqxcqkk",
+  "kkcsgyxxyqxygwtjohthxpxxxsshcyeychzzcbwqbbwjqcscszsslzylgdesjzmmymcytsdsxxscjpqqsqylyfzychdjdzyw",
+  "cbtjsycjhcyddjlbdjjsodzyqysqkxxdhhgqjyohdyxwgmmmajdybbbppbcmhcbljzsmtxerxjmhqdstpjdcbssmsssthjts",
+  "lmmtrcplzszmlqdsdmjmqpnqdxcfynnfsdqqyxhyaykqyddlqyyysszbydslntfjtzqbzmchdhczcwfdxtmqqsphqwwxsrgj",
+  "cwtjtjzqmgwjjrjhttjbbgwzfxjhnqfxxqywyyhyscdydhhqmnmtmmchbszppzzgpmzfollcfwhmmsjzttthlmcffytzzgzy",
+  "skjjxqdjzqphmbzclyghgfmshpcfzsnclpbqsnjszslxjfpmtyjygbxlldlxpzjypjyhhzcywhjylsjexfsszywxkzjllady",
+  "mlymqjpwxxhxsktqjezrpxxzghmhwqpwqlyjjqjjzszcfhjlchhnxjlqwzjhbmzyxbdhhypylhlhlgfwlcfyytlhjjcjmscb",
+  "xstkpnhjxsntyxxtestjctlsslstdlllwwyhdhrjzsfgxssyczykyhtdhwjslhtzdqdjzxxqggyltzphcsqfzlnjtclzpfst",
+  "pdxnylgmjllycqhynsbchylhqyqtmzybbywrfqykjsyslzdyjspxyyssrhzjnyqtqdfzbwwdwwrxcwhgyhxmkmyyyhmsmzhn",
+  "gcepmlqqmtcwctmhpxjpjjhfxyyzsjzhtybmstsyjdtjjqytlhynbyqzlcxcnzwsmylkfjxlwgbypjgtysylymzcktdwlgsm",
+  "zsylmpwlzwxwqzssaqsyxyrhssntsrapccpwcmgdhhqzdzxfjhgzttsbjhgyhlzysmyclllxbtyxhbbzjkssdmalhhycfygm",
+  "qypjycqxjllljgclzgqlycjcctotyxmtmshllwcgfxymzmktpszzzxhkcyslctyjcyhxsgyxckxlzwpyjpdhjwpjpwsqqxlx",
+  "xdhmrslzcyzwstcxkystzshbsccstplwsscjchjlcgcjssphylhfhhxjsxallnylmzdhzxylsxlwzyhcldyahzcmgdyspjtq",
+  "jzlngjfsjshctsdszlblmssmnyymjqbjhrcwtyydchqljapzwbgqybkfcmjdlzllyylszydwhxpsbcmljpscgbhxlqhyrljx",
+  "ysdxhxzlldfhlslymjljyflyjycdrjlfsyzfsllcqyqfgjyhysclylmstdjcyhbzllnwlxxygyyhbmgdhxxhhlzzjyxczzzc",
+  "yqzfnjwpylcpkpyypmclqkdgxzggwqbdxzzkzfbxxlzxjtpjpttbytszzdwslchzhsltjxhqlhyxxxywzyswdmzkhlxzxzpy",
+  "hgchkjfsyhztjrlxfjcptztwhplsxfcrhxshxkyxxyhzjdxjwylhyhmjdbflkhtxcwhcfwjcfpqrxqxcyyyjygrpxgscsxng",
+  "qchkzdxhflxxhjjbyzwtsxnncyjjymswzjqrmhxzwfqsylzjzgbhynshbgttcsebhxxwxwhxxyxxsqyxmlywrgyqlxbbcajs",
+  "ylpsytjzyhyzawlhorjmksczjxxxyxchcytryxqjddsqfslyldsffyxlmtyjmzjyyyxltzcsxqzlhzxlwyxzhdnlxxkxjcdy",
+  "hlbrlmbrllaxksllljlxxxlycrylcjcgqcmtlzllcyzzpzpcyawhjjfybdyyzsepckzdqyqpbpcjpdcyzbdbbcyydycnnpjm",
+  "tmlrmfmmgwygbsjgyksmdqqqztxmkqwgxllpjgtbqcdjjqfpkjkcxbljmswmdtqjxldlppbxcwkcqqbfqjczagzgmykfhyyh",
+  "zykndkzmbpjcspxthlfpnyygxjdbkxnhhjhzjxssrstldxskzysybmsjlxyslbzyslhxjpfxbqnbylljqkygzmcyzzwmccsl",
+  ".lhzgwfwyxzmwcxtynxjhbyymcysbmhysmhdyshqyzchmjjmzcaahsfjbbhplxtylsxsdjgjdhkxxtmxnbhnmlngsltxmrhn",
+  "lxqjxmzllyswqgdlbjhdcgjyqycmhwfwjybbbyjmjwjmdpwhxcldyapdfxxbcgjspckrsstzjmslbzzjfljjjlgxzgyxyxls",
+  "zqkxbexyxhgcxbpldyhwecdwwcjmbtxchxyqxllxflyxlljlssfwdpzsmyjclmswtczbchqekcqbwlcgydblqppqzqfjqdjh",
+  "ymmcxtxdrmjwrhxcjzclqxdyynhyyhrslsrsywwzjymtltllgzccjzyabsckzcjyccqljsqxalmzyyyzlwdxzxqdllqshgpj",
+  "fjljhjabcqzdjgthhsstcyjfbswzlxjxrwgldlzrlzqtgsllllzlymxqgdzhgbdbhhpbrlw.x.bpfdwo...hlypcbjcc.dwb",
+  "zpbzz.cyqxldomzblzwpdwyygdstthcsqsccrsssyslfybbntyjszdfndpthtzzmbbmxlcmyffgtjjqwbtmdpjwdnlbzcmmc",
+  "zgbdclqlpyfhssmjylsdchdzjwjcctljcldtljjcpddpjdssdynndbjlggjzxsxnlycybjjqxcbylzcfzppgkcxzdzfztjjf",
+  "gsjxzbnzyjqttyjwhtyczhymdjxttmpxsblzcdwslshxybzgtfmlcjdacbbmgdewycyzcdszcyhflyctygwhkxyylsjcxgyw",
+  "jcbhlcsnddbtzbsclyzczzssqdllmqyyhfllqllxfdyhabxggnywyypllsdldllbjcyxjzmlhljdxyyqytdlllbbgbfdfbbq",
+  "bzzmdbjhgclgmjjpgaehhbwcqxaxhhhzchxyphjaxhbphjpgpzjqcqzgjjzzgddmqyybdzphyhybwhazyjhykfgdpfqsdlzm",
+  "ljxjpgalxzdaglmdgxmmzqyxxdxppfdmmsshmpfmdmmkxksyzashdzkjscsmmzzzmsydnzzczxbplstmddnmxckjmztyymzm",
+  "zzmjxhhdccjemxxkljstgwlsqlyjzllsjssdbpmhnldjczyhmxxhhzcjmdhxtkgrmxfwmckmwkdcksxqmmmfzzydkmsclcmp",
+  "cgmwrpxqpzdsslcjkyxtmlgjyahzjgzqwcscxyhmmpmlkjxmhlmlgmxctkzmjjxszjsyszhsyjzjcdajzybsdqjzgwzkgxfk",
+  "dmsdjlfmehkzqkjbeypzyszcdwyjffmzjykttdzzefmzlbnpplplpbpszalltylkckqzkgenqlhagxxydpxlhsxqqwq.kxkc",
+  "lhyxxblyccwlymqysky.hlcjnszkpyzkcqcqljbdmdjhlasqlbydwqlwdgbqcryddztjybkbwszdxdtnpjdtctqdfxqqmgns",
+  "eclstbhpkslctxxlpaydzklzygzcqapllkccylbqmqczqcljslqzdjxldthpjqdljjxzqdjyzhhzljcyqdyjppypeakjyrmp",
+  "cbymcxkllzllfqpylllmbsgjcysslrsysqtmxyxqqzfdzrysyztffmzzsmzqhzssccmlyxwtpzgxzjgzgsjsgkddhtqggzll",
+  "bjdzlcbchyxyzhzfywxytymsdbzzyjgtsmtfxqyxjscdgslnmdlrytzlryylxqhtxsrtzcgyxbnqqzfhykmzjbzymkbpnlyz",
+  "pblmcnqyzzdsjzhjctshhyzzjrdyzhnfxglfxslkgjtctssyllgzrzbbjzzklpkbczyslxyqbjfbnjzzxcdwjzyjxzzdjjgg",
+  "grsrjkmcmtjlsjywqs.yhqjsxpjbzzlsnshrnypjtwchklbsrjlcxwjqxqkysjycztlqzybbybwzjqdwgyzcytjcjxckcwdk",
+  "kzhsgkdzywwyyjqyytcytdjlxwkcckklcclzcqqdzlqlcsfqchqhsfsmkzzllbjjzbsjhtsjdysjqjpdlzcdcwjkjzzlpycg",
+  "mzwdjjbsjqzsyzyhhxcbbjydssddzncglqmbtsfcbfdzdlznfgfjgfsmptjqlmblgqcyyxbqkdjjqsrfkztjdhczklbsdzcf",
+  "ytplljgjhtxzcsszzxstcygkgckgyoqxjplzbbbgtgyjdgczqszlbjlsjfzgkqqjcgyczpzqtldxrjxbsxxpzxhszyclwdsj",
+  "jhxmfczpfzhqhqmqgkylyhtycgfrzgnqxclpdlbhcsczqlljblhbdcypczppdymtzsgyhckcpzjgslclnscdsldzxbmsdldd",
+  "fjmkdjdhslzxlszqpqpgjllybdszgqlbzlslkyyhzttncjyqtzzfszqztlljtyyllqllqyzqlbdzlslyyzymdfszsnhlxznc",
+  "zqzbbwskrfbcyzmthblgjpycnzcstlxshtzcyzlzblfeqhlxflcjlyljqcbzlzjghsstbrmhxzhjzclxfnbgxgtqjcztmsfz",
+  "kjmssnxljkbhszxntnlzdntlmsjxgzjgjczxyhyhwrwwqnztnfjscpzshzjfyrdjsfscjzhjfzqzchzlxfxsbzqlzsgyftzd",
+  "cszxzjbqmszkjrhxjzcgbjkhchgtjkjqglxbxfgdrdylxjxgdtsjxhjzjjcmzlcqsbtxhqgxtxxhxftsdkfjhzxjfjxrzcdl",
+  "ljcqsqqzjwqxswqtwgwbzcgcllqzbclmqjtzgzxzxljfrmyzflxyszxxjkxrmjdcdmmyxbsqbhgzmwfwsgmxlzbyytgzyccd",
+  "xyzxswg.yjyznbgpzjcqsyxcxrtfyzgrhztxszzthcbfclsyxzljqmzlmplmxzjssflbysmyqsxjzxrxsqzzzssljflczjrc",
+  "rxhhzxqwdshjsjjhqcxjbdynsysrjbqlfxzzplmlxzkyxlxcjlcycrxzzlsdlllsjyhzxhyjwkjrwyhcpsgnrzlfzwfzznsx",
+  "gxflzsxzzzbfcsyjdbrjkrdhhgxjljjtgxjxxstjtjxlyxqfcsgswmsbctlqzzwlzzkxjmltmjyhsddbxgzhdlbmyjfrzfsg",
+  "clyjbpmlysmsxlszjqqhjzfxgfqfqbpxzgyyqxgztcqwyltlgwwwwhwlfsfgzjmgmgbgtjfsyzzgzyzaflsspmlbflcwbjzc",
+  "ljjmzlpjjlymqdmyyyfbgygqzglxzdxqyxrqqqhsxxykqygjtyxfsfsllgnqcygycwfhcccfxbylybllzqxxxxxkqhhxshjz",
+  "cfdsczjxcpzwhhhhhapylhalpqafyhxdyllkmzqgggddesrenzltzgchybpcscjjhclljtolnjpzljlhymheydydsqycddhg",
+  "zpndzclzytllznteytgxlhslpjjbdgwxpcdntjcklkclwkllcasstknzdnqnttlyyzssssszzryljjkcgbhhcrxrzydgrgcw",
+  "cgzhffbppjfzynakrgywyqpqxxfkjtszzxswzddfbbqtbgtzfznpzfpzxzpjszbmqhqcyxyldkljnypkyghgdcjxxeahpnzg",
+  "ztzcmxcxmmjxnkszqnmnlwbwwxjjrhclstmcsjtjcxxtpcnpdtnnpglllzcjlspblpgkcdtnjnlyarszffjfqwdpgzdwmrzc",
+  "clodaxnssnyzrestyjwjyjdbcfxnmwttbqlwstszgybljpxglbocbgpcbjftmxzljylzxcltpnclckxtfzjshcrxsfyszdkn",
+  "tlbyjcyjllstgqcbxewzxbxklylhzlqzlnzcqwgzlgzjncjgcmnzzgjdjxtzjxycyycxtjyyxjjxsssjstssttppghtcsxwz",
+  "dcsyfptfbchfbblzjclzzdbxgcxlqpxkfzflsyltywbmnjhskbmddbcysccldxycddqlyjjhmqllcsgljjsybpyyccyldjan",
+  "tqjpwycmmgqyysxdhqmzhszxpftwwzqswqrfkjlxjqqyfbrxjhhfwjgzyqacmyfrhccybyqwlpexcczstyrltsdmqjykmbbg",
+  "myyjprknnbbsxyxbhyzdjdnghpmfsgbwfzmfqmmbcmzdcjjlcnyxyqgmlrygqccyhzlwjgcjchgmcjjfyzzjhycfrrcmtzqz",
+  "xhfqgdjxccjeaqcrjthpljlszdjrbcqhjdzrhxlyxjsymhzydwldfryhbbydtssccwbxglpzmlzztqsscpjmmxjcsjytycgh",
+  "ycjwsnsxlpemwjnmkllswtlhyyy.cmmcwjdqdjzglljwjrkhpzggflccsczmcbltbhbqjxqdjpdjqtghglfqawbzyzjltstd",
+  "hqhctcbchflqmpwdshyytqwcnztjtlbypbpdyyyxsqkxwyyflxxncwcsybmaelykkjmzzzbrxyaqjfljpfhhhxtzzxsgqqmh",
+  "spgdzqwbwpjhzjdyscqwzkthssqlzyymysdzgrxckkhjlwpysyscsyzlrmlqsyljxbcstlhdqzpcycykpppnsxfyzjjrcemh",
+  "szmsxlxglrwgcstlrsxbygbzgztcpldjlslylymdtmtzpalcxpqjcjwtcyyjlblxbzlqmyljbghdslssdmhmbdczsxwhamlc",
+  "zcpjmcnhjyjnsygchskqmzzqdllkablwjqsfmocdxjrrlyqzhjmybyqlrhetfjzfrfksryxfjdwdsxxswsqjyslyxwjhsnlx",
+  "yaxhbhawhhjcxwmyljcsqlkydttxbzskfdxgxsjhhsxxybssxdpyncmrptjzczenygcxqfjxkjbdmljcmqqxloxslyxxlyll",
+  "jdzbtymhbfsttqqwlhogyblscalzxqlhtwrrqhlstmypyxjjxmqsjpnbryxyjllyqylthylqyfmlgljdmllhfzwkzhljmlhl",
+  "jklj.tlqxylmbhhlnlsxqchxcfxxlhyhjjgbyzzkbxscqdjqdsxjzsygzhhmgsxcsymxfebcqwwrbpyyjqtyqcyjhqqzyhmw",
+  "ffhzzfrjfcdbxndqyzpcykhjlfrzgppxzdbbgzqstlgdtylcqmgchhmfywlzyxkjlxpjhsywmqngqzmlzjnsqxjqsyjtcbeh",
+  "sxfssfxzwfllbcyyjdytdthwzsfjmqqyjlmqsxlldttkhhybfpwdyysqqrnqwlgwdebdwcmygcdlkjxtmxmyjsxhybrwfymw",
+  "frxyymxysctzzdfykmldhqdlwyqnlcryjtlpsxcqywlsbrrjwxhqybhtydnhhgmmywytzcsqmdssccdalwdtcpjpycllqzyj",
+  "swxwzzmmglmxclmxczmxmzsqtzppjqblpgxjzhbljjhxcjsnxwcxsccdlxsjjdcqcxslqyclzxlzzxmxqrjmhrhzjphmfljl",
+  "mlclqnldxzlllfypngjysxcqqdcmqjzzxhnpnxzmekmxxykyqlxsxtxjxyhwdcwdzhqyybgybcyscfgfsjnzdrzzjzxrzrqj",
+  "jymcanhrjtldbpyzbstjhxxzypbdwfgzzrpymtjgxzqbyxmbbfcckrpqjbjegrzgyclkhzdxkknsjkcljspgyyzlqqjybzss",
+  "qlllkjbcbktylcccdblcppfglgadtzjyqggkqttfcxbdkdxxhybbfytyhbclpdytgdhryrnjsbtcsnyjqhklllzslydxxwbc",
+  "jqsbxbfjzjcjdzfbxxbrmlazgcsnclbjdstblfrz.swsbxbcllxxlzdjzsjpylyxyyfqf.fbhjjjgbygjpmmmmssczjmtlyz",
+  "jxswxtyledqpjmygqzjgdblqjwjqllsdgjgygmscljjxdtygjqjqjcjzcjgdzdshqgsjggcjhqxsnjjzzbxhsgzxcxyljxyx",
+  "yydfqqjhjfxdhctxjdrxysqtjxyefyyssyxjxncyzxfxcsyszxyyschshxzzzgzzzgfjdldylnpzgyjyztdqzpbxcbdztzcz",
+  "yxxyhhscxshcggqhjhgxwsztmzmlhyxgebtclzkkwytjzrclekestdbcykqqsayxcjxwwgsbhjszsdhcsjkjcxswxfctynyd",
+  "bzcczjqtzwjqdzzzqzljchlsbhbydxpdxshhezdxfptjqyzzahyaxncfzyyhxgnxmywxtzsjbdhhgymxmxqcxtsbcqsjyxht",
+  "yylybcqlmmszmjzjllcogxzaajzyhjmchhcxzsxzdznleyjjzjbhzwzzsqtjpsxztdsxjjjznyazphhyysrnqdthzhayjyjh",
+  "dzjzlswcltbzyecwcycrylcxnhzydzydyjdfrjjhtrsqtxyxjrjhojynxelxsfsfjzghpzsxzszdzcqzbydklsgsjhczshdg",
+  "qgxyzgxchxzjwyqwgyhksseqzzndzfkwyssdclzstsymcdhjxxyweyxczaydmpxmdsxybsqmjmzjmtzqlpjyqzcgqhxjhhhx",
+  "xhlhdldjkcfdwbsxfzzyyschtytyjbhecxhjkgjfxbhyzjfxhwhbdzfyzbcapnpgnydmsxhkhhmamlnbyjtmpxyjmcthjbzy",
+  "fcgtyhwphftgzzezsbzegpbmdskftycmhbllhgpzjxzjgzjyjzsbbqsczzlzccstpgxmjsfdcczjzdjmcybzlfcjsazfgszl",
+  "ybcwzzbyzdzypswyjgxzbdsysxlgzbzfygczxbzhzftpbgzgejbstgkdmfhyzzjhzllzzgjqzlsfdjsscbzgpdlfzfzszyzy",
+  "zsygcxsntxchczxtzzljfzgqsqyxzjqccccdqcdxzjyqjccgxztdlgscxzsyjjjtcclqdqztqchqqjzyezzzpbkkdgfcjfzt",
+  "ybqyqttyclmbdktjcpqzjdzfpjsbnjlgyjdxjdzqkzgqkxdlpzjtcjdqbxdjjjctcjnxbxcmslyjcqmtjjwwcjjnjnlllhjc",
+  "wqtbzqqczczpzzdzyddcyzdzccjgtjfcdprntctjdcqtqndtjnplzbcllctdsxkjzqdpzlbznbtjdcxfczdbccjjltqjpldc",
+  "gztbbzjcqdcjwynllzlzccdwllxwzlxrsntqjczxkjlsgdfqtddglrlajjtklymkqlldzytdyycygjwyxdxfrskstcdenqmr",
+  "kqzhhqkdldazfkypbggpzrebzzykdqspegjjglkqzzzslysywyzwfqznlzzlzhwcgkypqgnpgblplrrjyxcccgyhsfzfwfzy",
+  "wtgzxyljczwhxzjzblfflgskhyjdeyjhlpllllcygxdrzelrhgklzzyhzlyqszzjzqljzflnbhgwlczcfjwspyxzlzlxgccp",
+  "zbllcxbbbbxbbcbbcrnnzccyrbbsyldcgqyyqxygmqzwtzydyjhyfwdehzdjywlccctlyjjcdedpzdztsy.jhdymbjnyjzlx",
+  "tsstphndjxxbyxqtzqddtjtdyztgwscszqflshlglbczbhdlyzjyckwtydylbnydsdsycctyszyyebgexhqddwnygyclxtdc",
+  "ystqmygzasccszzddlcclzrqxyyeljsbymxshztembblcyyllytdqyshymrqxkfkbfxnxsbychxbwjyhtqbpbsbwdzylkgzs",
+  "kyghqzjhhxjxgnljkzlyycdxlfwfghljgjybxblybxqpqgztzplncybxdjyqydymrbesjyyhkxxstmxrczzywxyhybmcflyz",
+  "hqyzmqxdbxbzwzmslpdmyckfmzklzcyqyczlhxfzlydqzpzygyjyzmdxdzfyfyttqtzhgspczmlccytzxjcytjmkslpzhysn",
+  "wllytpzctzzcktxdhxxtqcyfksmqccyyazhtjpcylzlyjbjxtfnsljlynrxcylmmnxjsmybcsysslzyltjjgyldzdpqhfzzb",
+  "lfndsqkczfhhhgqmrdsxycstxnqqjpyjbfcxdyqfbnxejdgyqbsrcnfyyqpghyjdyzxgrhtkyleqdzntsmgklbsgbpyszbyd",
+  "jzsstjcstxzbhbscsbzczptqfzmqflypybbjgszmnxdjmtsyskkbjtxhjcelbsmhyjzcxtmljsxrzzqscxxqptzxmkygxxjc",
+  "ljprmyygadyskqlsadhrskqxzxztcghztlmlwxybwsycdbhjhcfcwzsxhwtkzlxqshlyczjxemplprcgltbzztlzjcyjgdts",
+  "lklpllqpjmzpapxyzlaktkdnczzbncctdqqzjyjgmctxldgcszlmlhbglkfbnwzhdxphlfmkyclgxdtwzfrjejctzhydxyks",
+  "hwfzcqshknmqqhtchymjdjskhxdjzbzzxympajqmcdbxlsklyynwrtsqgscbpdbsgzwyhtlkssswhzzlyytnxjgmjszsxfwn",
+  "lsoztxgxlsammlbwldscyaakqcqstmycfjbslxclzjclxxksbzqzlhjphqplsxscgslnhpsfqqxtxjjzlqldxzjjzdyydjnz",
+  "ptfcdskjfsljhylzqjzlbthydgdjfdbyazxdzhzjnhhqbygnxjjqczmlljzkspldsclbblxklelxjlbjycxjxgcnlcqplzlz",
+  "njtzljgyzdzpltqcssfdmnycxgbtjdcznbgbqyqjwgkfhdnbyqzqgbkpbbyzmtjdytblsqmbsxtbnpdxklemyycjynzctldy",
+  "kzzxtdxhqshdgmzsjycctayrzlpwltlkxslzcggexclfxlkjrtlqjaqzncmbqdkkcxglczjzxjhptdjjmzqykqsecqzdshha",
+  "dmlzfmmzbgntjnnlhbyjbrbtmlbyjdzxltjlpldlpcqdhlhzlycblcxzcjadjlmzmmsshmybhbskkbhrsxxjmxsdznzpxlbb",
+  "rhgggfchgmsklltsjyycqlcskywyehywhbhqywbawykqldq.tntkhqcgdqkcgpkshcpdhtwtmssyhbwcrwxhjmkmzngwtmlk",
+  "fghkjyldyycxwhyeclqhkqhttqhhffldxqwytyydesbpkyrzpjfyyzjceqdzzdlattbbfjllcxdlmjsdxegygsjqxcwbxssz",
+  "pdyzcxdnyxpfzqdlyjccpltxlsxyzyrxcyysdylwwndsahjsyaydgywkaxtjzdaxysrltdpssaxfnejdxyzhlxlllzhzsjny",
+  "qyqqxyjghzgjcyjchzlycdshhsgczyjgcllnyzjjyyxnfsmwfpylcyllabmddhwdxjmcxstzpmlqzhsfhzynstlldywlslxh",
+  "ymmylmbwwkyxyadtxylldjpybpwfxjmmmllhafdllaflbhhhbqqltzjcqjjdjtffkmmmpymhygdcqrddwrqjxnbysnmzdbxy",
+  "tbjhpybygtjxaahgqdqtmystqjkbtsbkjldrbeqqhqmjjbdjwtgtbxpgbktlgqxjjjcdhxqdwjlhrfmqgwqhckryswgbtgyg",
+  "bwsdwdwrfhwwtjjxxxjyzyslphyypayxhydqqxshxyxeskqhywbdddpplcjlhqeewjksyykdyplfjthkjltcyjhhjttpltzz",
+  "cdlthqkcjqysteeywkyzyxxyysddjkllpwmcyhqgxyhcrmbxpllnqydqhxsxxwgdqbshyllpjjjthyjkyphthyyktyezyenm",
+  "dshlcrpqfbgfxzbsbtlgxxjbswyysksflxlpplbbblbsfxfyzbsjssylpbbffffsscjdstzsxtryjcyffsytszbjtbctsbsd",
+  "hrtjhbytcxyjeylxcbnebjdsysyhgsjcbxbydfzngenyhhthjhaxfwgcstbgxklstywmtmbyxjskzsxdyjrcytwxzfhmymcx",
+  "lznsdjtxtxrycfyjsbsdyerxhljxbbdeynjghxgckgscymblxjmsznskgxfbnbbthfjaafxyxfpxmyfhdtzcxzspjrsywzdl",
+  "ybbjtyqwqjpzypzjznjpzjlzdfysbttslmptzrtdxqsjehbzylzdhljsqmlhtxtjecxalzzspktlzkqqyfsygywpcpqfhqhy",
+  "tqxzkrsgtgsqczlptxcdyyzssqzslxlzmacbcqbzyxhbsxlzdltcdjtylzjyytpzylltxjsjxhlbmytxcqrblzssfjzztnjy",
+  "txmyjhlhpblcyxqjqqkzzscpzkswalqsplcczjsxgwwwygyatjbbctdkhqhkgtgpbkqyslbxbbckbmllxdzstbklggqkqlsb",
+  "kkdfxrmdkbftpzfrtbbmferqgxkjpzsstlbzdpszqzsjdhljqlzbpmsmmsxlqqnhknblrddnhhdkddjcyygyfzgzlgsygmjq",
+  "gkhbpmxyxlytqwlwgcpbmjxcyzydrjbhtdjyejshtmjsbyplwhlzffnypmhxqhpltbqpfbcwjdbygpnxtbfzjgsdctjshxea",
+  "wzzylgtyybwjkgxghlfkxtjtmszsqynzggswqsphtlsskmclzxyszqqxncjdqgzdlfnskljcjllzlmzznhydsshthxzlzzbb",
+  "hqzwwycrdhlyqqjbeyfsjxthsrxwjhwpslmssgzttyeyqqwrslalhmjtqjsmxqpjjzjxzyzkxbyqxbjxshzssfglxyxzxfgh",
+  "kzszggylclsarjxhslllmzxelglxydjytlfbhbpnlyzfbbhptgjkwetzhkjjxzxxglljlstgshjjyqlqzfkcgnndjsszfdbc",
+  "twwseqfhqjbsaqtgypjlbxbmmywxgslzhglzgnyfljbyfdjfrgsfmbyzhqfbwjsyfyjjphzbyyzffwodjrlmftmlbzgycqxc",
+  "djygzyyyydytydwegazyhxjlzyyhlrmgrjxzclhneljjthtbwjybjjbxjjtjteekhwslzplpsfazpqqbdlqjjtyyqlyzkdks",
+  "qjyyjzldqcgjqyzjsycmraqthcejmbctyhypkmhycwjdcfhyyxwshctxrljgjshccyyyjltkttytmxgtcjtzayyoczlylbsz",
+  "ywjytsjyhbyshfjlygjxxtmzyyltxxypzlxyjzyzyypnhmymdyylblhlsyygqllnjjymsoycbzgdlyxylcqyxtszegxhzglh",
+  "wbljheyxtwqmakbpqcgyshhehqcmwyywljyjhyyzlljjylhzyhmgsljljxcjjyclycjpcpcqzjmmylcjlnqljjjlxxjmlszl",
+  "jqlycmmhcfmmfpqqmfxlqmcffqmmmmhmznfhhjgtthhkhslnchhyqdxtmmqdcydyxyqmyqylddcyyydazdcymzydlzfffmmy",
+  "cqcwzzmabtbyctdmndzggdftypcgcyttssffwbdtzqssystwjjhjytsxxylbyqhwwhxezxwznnjzjzjjqjccchyyxbzxccyj",
+  "tllcqxynjycywcynzzqyyyewyczdcjycchyjlbtzkycqwlpgpyllgkdldlgkgqbgychjxy",
+})
+
+local POLY_INIT = {
+  [0x4E58]="cs", [0x4EF0]="ay", [0x4F20]="cz", [0x4F3A]="cs", [0x4F3D]="gj", [0x4F5B]="bf",
+  [0x4F97]="dt", [0x4FA7]="cz", [0x4FBF]="bp", [0x5179]="cz", [0x5228]="bp", [0x5319]="cs",
+  [0x5352]="cz", [0x5382]="ch", [0x53A6]="sx", [0x53C2]="cs", [0x53E8]="dt", [0x5401]="xy",
+  [0x5413]="hx", [0x5475]="hk", [0x5496]="gk", [0x54AF]="gk", [0x54B3]="hk", [0x54CF]="gh",
+  [0x552C]="hx", [0x5632]="cz", [0x5708]="jq", [0x5821]="bp", [0x58F3]="kq", [0x5947]="jq",
+  [0x5951]="qx", [0x5B9B]="wy", [0x5BBF]="sx", [0x5C04]="sy", [0x5D4C]="kq", [0x5DF7]="hx",
+  [0x5F1F]="dt", [0x5F39]="dt", [0x5FB5]="cz", [0x6076]="ew", [0x6109]="ty", [0x6298]="sz",
+  [0x62A2]="cq", [0x62D7]="an", [0x63BA]="csx", [0x63ED]="jq", [0x6512]="cz", [0x66DD]="bp",
+  [0x66FE]="cz", [0x6710]="qx", [0x6805]="sz", [0x6816]="qx", [0x6821]="jx", [0x690E]="cz",
+  [0x6B96]="sz", [0x6C64]="st", [0x6CBE]="dz", [0x6CC4]="xy", [0x6CCA]="bp", [0x6D1E]="dt",
+  [0x6D2E]="dt", [0x6DA1]="gw", [0x70AE]="bp", [0x723F]="cp", [0x730E]="lq", [0x7387]="ls",
+  [0x7538]="ds", [0x755C]="cx", [0x76D6]="gh", [0x7701]="sx", [0x77DC]="gj", [0x77F3]="ds",
+  [0x7985]="cs", [0x79D8]="bm", [0x7A3D]="jq", [0x7C98]="nz", [0x7EA4]="qx", [0x7F62]="bp",
+  [0x7F8A]="xy", [0x8180]="bp", [0x827E]="ay", [0x839E]="gw", [0x8513]="mw", [0x85CF]="cz",
+  [0x86A3]="gz", [0x86C7]="sy", [0x86E4]="gh", [0x8721]="lq", [0x884C]="hx", [0x89E3]="jx",
+  [0x8C03]="dt", [0x8D3E]="gj", [0x8E74]="cj", [0x8F67]="yz", [0x8F9F]="bp", [0x91CD]="cz",
+  [0x957F]="cz", [0x9642]="bp", [0x964D]="jx", [0x9889]="jx", [0x98DF]="sy", [0x9F9F]="gj",
+}
+
+-- ---- fast percent-encoding lookup tables ----------------------------------
+
+local ENC_LUT = {}
+local DEC_LUT = {}
+for b = 0, 255 do
+  local ch = string.char(b)
+  local hex = string.format("%02X", b)
+  ENC_LUT[ch] = "%" .. hex
+  DEC_LUT[hex] = ch
+  DEC_LUT[string.lower(hex)] = ch
 end
 
 local function url_encode(text)
   if type(text) ~= "string" or text == "" then return "" end
-  local out = {}
-  for i = 1, #text do
-    local byte = text:byte(i)
-    if unreserved(byte) then
-      out[#out + 1] = string.char(byte)
-    else
-      out[#out + 1] = string.format("%%%02X", byte)
-    end
-  end
-  return table.concat(out)
+  return (text:gsub("[^%w%-_%.~]", ENC_LUT))
 end
 
 local function url_decode(text)
   if type(text) ~= "string" or text == "" then return "" end
-  return (text:gsub("%%(%x%x)", function(hex)
-    return string.char(tonumber(hex, 16))
-  end))
+  return (text:gsub("%%(%x%x)", DEC_LUT))
 end
 
 local function decode_fields(text)
@@ -86,26 +320,27 @@ local function decode_fields(text)
   return fields
 end
 
+local FIELD_ORDER = {
+  "op", "id", "kind", "sub", "text", "preview", "text_file", "html_file",
+  "rtf_file", "files_file", "image_file", "thumb_file", "color", "app",
+  "app_path", "note", "url", "url_title", "ocr", "img_w", "img_h", "fc",
+  "time", "bytes", "use", "pinned", "missing", "ids", "action", "title", "tc",
+}
+local FIELD_SEEN = {}
+for _, k in ipairs(FIELD_ORDER) do FIELD_SEEN[k] = true end
+
 local function encode_fields(fields, sentinel)
   local parts = {}
-  local order = {
-    "op", "id", "kind", "sub", "text", "preview", "text_file", "html_file",
-    "rtf_file", "files_file", "image_file", "thumb_file", "color", "app",
-    "app_path", "note", "url", "url_title", "img_w", "img_h", "time", "bytes",
-    "use", "pinned", "missing", "ids", "action", "title",
-  }
-  local seen = {}
   local function add(key)
     local value = fields[key]
     if value == nil or value == "" then return end
     parts[#parts + 1] = key .. "=" .. url_encode(tostring(value))
   end
-  for _, key in ipairs(order) do
-    seen[key] = true
+  for _, key in ipairs(FIELD_ORDER) do
     add(key)
   end
-  for key, value in pairs(fields) do
-    if not seen[key] then add(key) end
+  for key in pairs(fields) do
+    if not FIELD_SEEN[key] then add(key) end
   end
   return (sentinel and "\30PIMECLIP1&" or "") .. table.concat(parts, "&")
 end
@@ -114,6 +349,14 @@ local function n(fields, key)
   local value = tonumber(fields[key])
   if not value or value < 0 then return 0 end
   return math.floor(value)
+end
+
+local function invalidate_entry(entry)
+  entry._search = nil
+  entry._inits = nil
+  entry._poly = nil
+  entry._label_on = nil
+  entry._label_off = nil
 end
 
 local function entry_from_fields(fields)
@@ -135,6 +378,7 @@ local function entry_from_fields(fields)
     note = fields.note or "",
     url = fields.url or "",
     url_title = fields.url_title or "",
+    ocr = fields.ocr or "",
     img_w = n(fields, "img_w"),
     img_h = n(fields, "img_h"),
     file_count = n(fields, "fc"),
@@ -145,7 +389,19 @@ local function entry_from_fields(fields)
   }
 end
 
-local function meta_fields(entry)
+local function truncate_utf8(text, limit)
+  if type(text) ~= "string" or #text <= limit then return text or "" end
+  local cut = limit
+  while cut > 0 do
+    local byte = text:byte(cut + 1)
+    if not byte or byte < 0x80 or byte >= 0xC0 then break end
+    cut = cut - 1
+  end
+  return text:sub(1, cut)
+end
+
+local function meta_fields(entry, tc)
+  local ocr_short = (entry.ocr and entry.ocr ~= "") and truncate_utf8(entry.ocr, 600) or ""
   return {
     id = entry.id, kind = entry.kind, sub = entry.sub,
     preview = entry.preview, text_file = entry.text_file,
@@ -153,19 +409,54 @@ local function meta_fields(entry)
     files_file = entry.files_file, image_file = entry.image_file,
     thumb_file = entry.thumb_file, color = entry.color,
     app = settings.source_app and entry.app or "",
-    fc = entry.file_count, time = entry.time, bytes = entry.bytes,
-    use = entry.use, pinned = entry.pinned and "1" or "",
+    fc = entry.file_count > 0 and entry.file_count or nil,
+    time = entry.time > 0 and entry.time or nil,
+    bytes = entry.bytes > 0 and entry.bytes or nil,
+    use = entry.use,
+    pinned = entry.pinned and "1" or "",
     note = entry.note, url = entry.url, url_title = entry.url_title,
+    ocr = ocr_short,
+    img_w = entry.img_w > 0 and entry.img_w or nil,
+    img_h = entry.img_h > 0 and entry.img_h or nil,
+    tc = tc,
   }
 end
 
--- ---- store ----------------------------------------------------------------
+local function cached_label_of(entry, tc)
+  if tc and tc ~= "" then
+    return encode_fields(meta_fields(entry, tc), false)
+  end
+  if settings.source_app then
+    if not entry._label_on then
+      entry._label_on = encode_fields(meta_fields(entry, nil), false)
+    end
+    return entry._label_on
+  else
+    if not entry._label_off then
+      entry._label_off = encode_fields(meta_fields(entry, nil), false)
+    end
+    return entry._label_off
+  end
+end
+
+-- ---- store with coherent in-memory cache ----------------------------------
 
 local function load()
   local raw = pime.store.get(KEY)
-  if type(raw) ~= "string" or raw == "" then return {} end
+  if type(raw) ~= "string" or raw == "" then
+    cached_raw = ""
+    cached_history = {}
+    return cached_history
+  end
+  if raw == cached_raw and cached_history ~= nil then
+    return cached_history
+  end
   local decoded = pime.json.decode(raw)
-  if type(decoded) ~= "table" then return {} end
+  if type(decoded) ~= "table" then
+    cached_raw = raw
+    cached_history = {}
+    return cached_history
+  end
   local history = {}
   for _, item in ipairs(decoded) do
     if type(item) == "string" then
@@ -174,7 +465,8 @@ local function load()
         text = item, preview = item, time = 0, use = 1, pinned = false,
         text_file = "", html_file = "", rtf_file = "", files_file = "",
         image_file = "", thumb_file = "", color = "", app = "", app_path = "",
-        note = "", url = "", url_title = "", img_w = 0, img_h = 0, bytes = #item,
+        note = "", url = "", url_title = "", ocr = "",
+        img_w = 0, img_h = 0, file_count = 0, bytes = #item,
       }
     elseif type(item) == "table" and type(item.text) == "string" then
       local entry = item
@@ -187,6 +479,7 @@ local function load()
       entry.note = entry.note or ""
       entry.url = entry.url or ""
       entry.url_title = entry.url_title or ""
+      entry.ocr = entry.ocr or ""
       entry.image_file = entry.image_file or ""
       entry.thumb_file = entry.thumb_file or ""
       entry.text_file = entry.text_file or ""
@@ -204,6 +497,8 @@ local function load()
       history[#history + 1] = entry
     end
   end
+  cached_raw = raw
+  cached_history = history
   return history
 end
 
@@ -218,48 +513,58 @@ local function save(history)
       image_file = entry.image_file, thumb_file = entry.thumb_file,
       color = entry.color, app = entry.app, app_path = entry.app_path,
       note = entry.note, url = entry.url, url_title = entry.url_title,
+      ocr = entry.ocr,
       img_w = entry.img_w, img_h = entry.img_h, file_count = entry.file_count,
       time = entry.time, bytes = entry.bytes, use = entry.use,
       pinned = entry.pinned,
     }
   end
-  pime.store.set(KEY, pime.json.encode(out))
+  local encoded = pime.json.encode(out)
+  cached_raw = encoded
+  cached_history = history
+  pime.store.set(KEY, encoded)
   pime.store.flush()
 end
 
--- ---- classification -------------------------------------------------------
+-- ---- classification & secret handling -------------------------------------
 
 local function looks_like_path(line)
   return line:match("^[A-Za-z]:[\\/]") ~= nil or line:match("^\\\\") ~= nil
 end
 
 local function classify_text(text)
-  if type(text) ~= "string" then return "" end
+  if type(text) ~= "string" or text == "" then return "plain" end
   local trimmed = text:match("^%s*(.-)%s*$") or text
-  if trimmed:match("^http://") or trimmed:match("^https://") or
-     trimmed:match("^www%.") then
+  if trimmed == "" then return "plain" end
+  if not trimmed:find("%s") and
+     (trimmed:match("^https?://") or trimmed:match("^www%.[%w%-]+%.")) then
     return "url"
   end
   if trimmed:match("^[%w%._%+%-]+@[%w%.%-]+%.[A-Za-z][A-Za-z]+$") then
     return "email"
   end
-  if trimmed:match("^#%x%x%x$") or trimmed:match("^#%x%x%x%x%x%x$") or
-     trimmed:match("^#%x%x%x%x%x%x%x%x$") or trimmed:match("^rgb%(") or
-     trimmed:match("^rgba%(") or trimmed:match("^hsl%(") or
-     trimmed:match("^hsla%(") then
+  local lower_trim = string.lower(trimmed)
+  if trimmed:match("^#%x%x%x$") or trimmed:match("^#%x%x%x%x$") or
+     trimmed:match("^#%x%x%x%x%x%x$") or trimmed:match("^#%x%x%x%x%x%x%x%x$") or
+     lower_trim:match("^rgba?%(%s*%d+%s*,%s*%d+%s*,%s*%d+") or
+     lower_trim:match("^hsla?%(%s*%d+") then
     return "color"
   end
   local lines, paths = 0, 0
-  for line in text:gmatch("[^\n]+") do
+  for line in text:gmatch("[^\r\n]+") do
     lines = lines + 1
     if looks_like_path(line) then paths = paths + 1 end
   end
   if lines > 0 and paths == lines then return "path" end
-  if trimmed:match("^[A-Za-z]:[\\/]") or trimmed:match("^\\\\") then
-    return "path"
+  if (trimmed:sub(1, 1) == "{" and trimmed:sub(-1) == "}") or
+     (trimmed:sub(1, 1) == "[" and trimmed:sub(-1) == "]") then
+    if trimmed:find(":", 1, true) or trimmed:find("\"", 1, true) then
+      return "code"
+    end
   end
   if text:find("\n") and (text:find("{", 1, true) or text:find(";", 1, true) or
-                          text:find("=", 1, true)) then
+                          text:find("=", 1, true) or text:find("function ", 1, true) or
+                          text:find("def ", 1, true) or text:find("#include", 1, true)) then
     return "code"
   end
   return "plain"
@@ -271,7 +576,10 @@ local function tag_of(entry)
   if entry.sub == "color" then return "颜色" end
   if entry.sub == "path" then return "路径" end
   if entry.kind == "files" then return "文件" end
-  if entry.kind == "image" then return "图片" end
+  if entry.kind == "image" then
+    if entry.ocr and entry.ocr ~= "" then return "图片·文" end
+    return "图片"
+  end
   if entry.kind == "rich" then return "富文本" end
   if entry.sub == "code" then return "代码" end
   return ""
@@ -281,26 +589,33 @@ local function is_secret(text)
   if type(text) ~= "string" or text == "" then return false end
   local lower = string.lower(text)
   if lower:find("api_key", 1, true) or lower:find("api-key", 1, true) or
-     lower:find("access_token", 1, true) or
-     lower:find("access-token", 1, true) or
+     lower:find("apikey=", 1, true) or
+     lower:find("access_token", 1, true) or lower:find("access-token", 1, true) or
+     lower:find("refresh_token", 1, true) or
      lower:find("client_secret", 1, true) or
      lower:find("secret_key", 1, true) or
+     lower:find("private_key", 1, true) or
+     lower:find("-----begin ", 1, true) or
      lower:find("authorization: bearer", 1, true) then
     return true
   end
   return text:match("^%s*sk%-[%w_%-]+") ~= nil or
          text:match("^%s*gh[pousr]_[%w_]+") ~= nil or
+         text:match("^%s*github_pat_[%w_]+") ~= nil or
          text:match("^%s*xox[baprs]%-[%w%-]+") ~= nil or
          text:match("^%s*AKIA[0-9A-Z]+") ~= nil or
+         text:match("^%s*AIza[%w_%-]+") ~= nil or
          text:match("^%s*eyJ[%w_%-]+%.[%w_%-]+%.[%w_%-]+") ~= nil
 end
 
 local function mask_secret(text)
   if type(text) ~= "string" then return text end
-  local masked = text:gsub("[%w_%-%.~%+/=]{16,}", function(value)
-    return value:sub(1, 4) .. "…" .. value:sub(-3)
-  end)
-  return masked
+  return (text:gsub("[%w_%-%.~%+/=]+", function(value)
+    if #value >= 16 then
+      return value:sub(1, 4) .. "…" .. value:sub(-3)
+    end
+    return value
+  end))
 end
 
 local function preview(text, limit)
@@ -308,16 +623,105 @@ local function preview(text, limit)
   local line = text:gsub("%s+", " ")
   line = line:gsub("^%s+", ""):gsub("%s+$", "")
   if #line > limit then
-    local cut = limit
-    while cut > 0 do
-      local byte = line:byte(cut + 1)
-      if not byte or byte < 0x80 or byte >= 0xC0 then break end
-      cut = cut - 1
-    end
-    line = line:sub(1, cut) .. "…"
+    line = truncate_utf8(line, limit) .. "…"
   end
   if line == "" then line = "（空白）" end
   return line
+end
+
+-- ---- pinyin-initial & multi-token search index ----------------------------
+
+local function build_initials(source)
+  local chars = {}
+  local poly = nil
+  local i = 1
+  local len = #source
+  while i <= len do
+    local b1 = source:byte(i)
+    if b1 < 0x80 then
+      if b1 >= 65 and b1 <= 90 then
+        chars[#chars + 1] = string.char(b1 + 32)
+      elseif (b1 >= 97 and b1 <= 122) or (b1 >= 48 and b1 <= 57) then
+        chars[#chars + 1] = string.char(b1)
+      end
+      i = i + 1
+    elseif b1 >= 0xE0 and b1 < 0xF0 and i + 2 <= len then
+      local b2 = source:byte(i + 1)
+      local b3 = source:byte(i + 2)
+      local cp = (b1 - 0xE0) * 4096 + (b2 - 0x80) * 64 + (b3 - 0x80)
+      if cp >= 0x4E00 and cp <= 0x9FA5 then
+        local idx = cp - 0x4E00 + 1
+        local init = HANZI_INIT:sub(idx, idx)
+        if init ~= "." then
+          local pos = #chars + 1
+          chars[pos] = init
+          local alts = POLY_INIT[cp]
+          if alts then
+            if not poly then poly = {} end
+            poly[pos] = alts
+          end
+        end
+      end
+      i = i + 3
+    elseif b1 >= 0xC0 and b1 < 0xE0 then
+      i = i + 2
+    elseif b1 >= 0xF0 then
+      i = i + 4
+    else
+      i = i + 1
+    end
+  end
+  return table.concat(chars), poly
+end
+
+local function ensure_search_index(entry)
+  if entry._search ~= nil then return end
+  local full = table.concat({
+    entry.text or "", entry.preview or "", entry.note or "",
+    entry.app or "", entry.url or "", entry.url_title or "",
+    entry.ocr or "",
+  }, "\n")
+  entry._search = string.lower(full)
+  local compact = table.concat({
+    entry.preview or "", entry.note or "", entry.app or "",
+    entry.url_title or "", entry.ocr or "",
+    truncate_utf8(entry.text or "", 512),
+  }, " ")
+  entry._inits, entry._poly = build_initials(compact)
+end
+
+local function match_initials_poly(inits, poly, token)
+  local n_inits = #inits
+  local n_tok = #token
+  if n_tok > n_inits then return false end
+  for start = 1, n_inits - n_tok + 1 do
+    local ok = true
+    for j = 1, n_tok do
+      local pos = start + j - 1
+      local want = token:byte(j)
+      if inits:byte(pos) ~= want then
+        local alts = poly[pos]
+        if not alts or not alts:find(string.char(want), 1, true) then
+          ok = false
+          break
+        end
+      end
+    end
+    if ok then return true end
+  end
+  return false
+end
+
+local function token_matches(entry, token)
+  if entry._search:find(token, 1, true) ~= nil then return true end
+  if #token >= 2 and not token:find("[^a-z0-9]") then
+    if not entry._poly then
+      return entry._inits:find(token, 1, true) ~= nil
+    end
+    if entry._inits:find(token, 1, true) ~= nil then return true end
+    return match_initials_poly(entry._inits, entry._poly, token)
+  end
+  return false
 end
 
 -- ---- history mutation -----------------------------------------------------
@@ -325,8 +729,6 @@ end
 local function now_ms()
   local ok, value = pcall(function() return pime.time.wall_ms() end)
   if ok and type(value) == "number" then return math.floor(value) end
-  -- A host that does not expose wall_ms still sends its own clock in UPDATE;
-  -- mutations simply keep the entry's original time.
   return 0
 end
 
@@ -351,19 +753,23 @@ end
 local function remember(fields)
   local entry = entry_from_fields(fields)
   if entry.id == "" or entry.kind == "" then return end
+  local probe = entry.text ~= "" and entry.text or entry.preview
   if entry.kind == "text" or entry.kind == "rich" then
-    if is_secret(entry.text) then
+    if is_secret(probe) then
       if settings.secret_mode == "skip" then return end
       entry.secret = true
     end
-    if entry.sub == "plain" then entry.sub = classify_text(entry.text) end
-    if entry.sub == "url" and entry.url == "" then entry.url = entry.text end
+    if entry.sub == "plain" then entry.sub = classify_text(probe) end
+    if entry.sub == "url" and entry.url == "" then
+      entry.url = (probe:match("^%s*(.-)%s*$") or probe)
+    end
     if entry.sub == "color" and entry.color == "" then
-      local trimmed = entry.text:match("^%s*(.-)%s*$") or entry.text
-      entry.color = trimmed
+      entry.color = (probe:match("^%s*(.-)%s*$") or probe)
     end
   end
-  if entry.preview == "" then entry.preview = preview(entry.text, settings.preview_chars) end
+  if entry.preview == "" then
+    entry.preview = preview(entry.text, settings.preview_chars)
+  end
 
   local history = load()
   local kept = {}
@@ -372,6 +778,7 @@ local function remember(fields)
       entry.pinned = entry.pinned or old.pinned
       entry.note = old.note ~= "" and old.note or entry.note
       entry.url_title = old.url_title ~= "" and old.url_title or entry.url_title
+      entry.ocr = (entry.ocr == "" and old.ocr and old.ocr ~= "") and old.ocr or entry.ocr
       entry.use = math.max(entry.use, old.use)
     else
       kept[#kept + 1] = old
@@ -383,6 +790,7 @@ local function remember(fields)
 end
 
 local function find_entry(history, id)
+  if not id or id == "" then return nil end
   for i, entry in ipairs(history) do
     if entry.id == id then return i end
   end
@@ -394,57 +802,94 @@ end
 local function kind_of(entry)
   if entry.kind == "image" then return "image" end
   if entry.kind == "files" then return "files" end
-  if entry.kind == "rich" then return "text" end
   if entry.sub == "url" then return "url" end
+  if entry.kind == "rich" then return "text" end
   return "text"
 end
 
-local function matches(entry, needle, filter)
-  if filter == 5 and not entry.pinned then return false end
-  if filter == 2 and entry.kind ~= "image" then return false end
-  if filter == 3 and kind_of(entry) ~= "url" then return false end
-  if filter == 4 and kind_of(entry) ~= "files" then return false end
-  if filter == 1 and kind_of(entry) ~= "text" then return false end
-  if needle == "" then return true end
-  local haystack = table.concat({
-    entry.text or "", entry.preview or "", entry.note or "",
-    entry.app or "", entry.url or "", entry.url_title or "",
-  }, "\n")
-  return string.find(string.lower(haystack), needle, 1, true) ~= nil
+local function parse_query_tokens(query)
+  if type(query) ~= "string" or query == "" then return {} end
+  local q = query
+  if q:sub(1, 1) == "/" then q = q:sub(2) end
+  q = string.lower(q)
+  local tokens = {}
+  for tok in q:gmatch("%S+") do
+    tokens[#tokens + 1] = tok
+  end
+  return tokens
 end
 
-local function filtered(history, query, filter)
-  local needle = string.lower(query or "")
+local function tab_matches(entry, filter)
+  if filter == 5 then return entry.pinned == true end
+  if filter == 2 then return entry.kind == "image" end
+  if filter == 3 then return kind_of(entry) == "url" end
+  if filter == 4 then return kind_of(entry) == "files" end
+  if filter == 1 then return kind_of(entry) == "text" end
+  return true
+end
+
+local function query_matches(entry, tokens)
+  if #tokens == 0 then return true end
+  ensure_search_index(entry)
+  for i = 1, #tokens do
+    if not token_matches(entry, tokens[i]) then return false end
+  end
+  return true
+end
+
+local function filtered_and_counts(history, query, filter)
+  local tokens = parse_query_tokens(query)
   local pinned, rest = {}, {}
+  local c0, c1, c2, c3, c4, c5 = 0, 0, 0, 0, 0, 0
   for _, entry in ipairs(history) do
-    if matches(entry, needle, filter) then
-      if entry.pinned then pinned[#pinned + 1] = entry else rest[#rest + 1] = entry end
+    if query_matches(entry, tokens) then
+      c0 = c0 + 1
+      local k = kind_of(entry)
+      if k == "text" then c1 = c1 + 1
+      elseif k == "image" then c2 = c2 + 1
+      elseif k == "url" then c3 = c3 + 1
+      elseif k == "files" then c4 = c4 + 1 end
+      if entry.pinned then c5 = c5 + 1 end
+      if tab_matches(entry, filter) then
+        if entry.pinned then pinned[#pinned + 1] = entry
+        else rest[#rest + 1] = entry end
+      end
     end
   end
   for _, entry in ipairs(rest) do pinned[#pinned + 1] = entry end
-  return pinned
+  local tc = string.format("%d,%d,%d,%d,%d,%d", c0, c1, c2, c3, c4, c5)
+  return pinned, tc
+end
+
+local function filtered(history, query, filter)
+  local list = filtered_and_counts(history, query, filter)
+  return list
 end
 
 local function placeholder(query, filter)
+  if query and query ~= "" and query ~= "/" then return "没有匹配的剪贴板内容" end
+  if filter and filter ~= 0 then return "当前分类暂无记录" end
   if settings.paused then return "剪贴板记录已暂停" end
-  if query and query ~= "" then return "没有匹配的剪贴板内容" end
-  if filter and filter ~= 0 then return "这个分类还没有内容" end
-  return "剪贴板是空的"
+  return "剪贴板历史为空，复制任意文本、图片或文件即可记录"
 end
 
 local function list_command(history, query, filter)
-  local list = filtered(history, query, filter)
+  local list, tc = filtered_and_counts(history, query, filter)
   local items = {}
   if #list == 0 then
-    items[1] = { text = placeholder(query, filter), comment = "", label =
-                 encode_fields({ kind = "placeholder" }, false) }
+    items[1] = {
+      text = placeholder(query, filter),
+      comment = "",
+      label = encode_fields({ kind = "placeholder", tc = tc }, false),
+    }
   else
     local count = math.min(#list, MAX_EMIT)
     for i = 1, count do
       local entry = list[i]
       local shown = entry.preview
       if shown == "" then shown = preview(entry.text, settings.preview_chars) end
-      local secret = entry.secret or is_secret(entry.text)
+      local probe = entry.text ~= "" and entry.text or shown
+      local secret = entry.secret or is_secret(probe)
       if secret and settings.secret_mode == "mask" then
         shown = mask_secret(shown)
       end
@@ -452,7 +897,7 @@ local function list_command(history, query, filter)
       items[i] = {
         text = shown,
         comment = tag,
-        label = encode_fields(meta_fields(entry), false),
+        label = cached_label_of(entry, i == 1 and tc or nil),
       }
     end
   end
@@ -474,29 +919,55 @@ end
 
 -- ---- commands -------------------------------------------------------------
 
+local function resolve_target(history, state, fields)
+  if fields.id and fields.id ~= "" then
+    local idx = find_entry(history, fields.id)
+    if idx then return history[idx] end
+  end
+  local index = tonumber(fields.index or "")
+  if index and index >= 0 then
+    local list = filtered(history, state.query, state.filter)
+    return list[index + 1]
+  end
+  return nil
+end
+
 local function apply_command(state, fields)
   local op = fields.op
+  if op == "set_paused" then
+    settings.paused = fields.value == "1"
+    return
+  end
   local history = load()
   if op == "note" then
-    local index = tonumber(fields.index or "") or -1
-    local list = filtered(history, state.query, state.filter)
-    local entry = list[index + 1]
+    local entry = resolve_target(history, state, fields)
     if entry then
       entry.note = fields.text or ""
+      invalidate_entry(entry)
       save(history)
     end
   elseif op == "edit" then
-    local index = tonumber(fields.index or "") or -1
-    local list = filtered(history, state.query, state.filter)
-    local entry = list[index + 1]
+    local entry = resolve_target(history, state, fields)
     if entry then
       local text = fields.text or ""
       entry.text = text
-      entry.preview = fields.preview or preview(text, settings.preview_chars)
+      entry.preview = (fields.preview and fields.preview ~= "") and fields.preview
+                      or preview(text, settings.preview_chars)
       entry.text_file = fields.text_file or entry.text_file
-      entry.sub = classify_text(text)
+      local probe = text ~= "" and text or entry.preview
+      entry.sub = (fields.sub and fields.sub ~= "") and fields.sub or classify_text(probe)
+      if entry.sub == "url" then
+        entry.url = (probe:match("^%s*(.-)%s*$") or probe)
+      elseif entry.sub == "color" then
+        entry.color = (probe:match("^%s*(.-)%s*$") or probe)
+      else
+        entry.color = ""
+      end
+      entry.secret = is_secret(probe)
       entry.bytes = n(fields, "bytes")
-      entry.time = now_ms()
+      local ts = now_ms()
+      if ts > 0 then entry.time = ts end
+      invalidate_entry(entry)
       save(history)
     end
   elseif op == "used" then
@@ -504,9 +975,14 @@ local function apply_command(state, fields)
     if index then
       local entry = table.remove(history, index)
       entry.use = (entry.use or 1) + 1
-      entry.time = math.max(entry.time or 0, now_ms())
-      if settings.move_to_top then table.insert(history, 1, entry)
-      else table.insert(history, math.min(index, #history + 1), entry) end
+      local ts = now_ms()
+      if ts > 0 then entry.time = math.max(entry.time or 0, ts) end
+      invalidate_entry(entry)
+      if settings.move_to_top then
+        table.insert(history, 1, entry)
+      else
+        table.insert(history, math.min(index, #history + 1), entry)
+      end
       save(history)
     end
   elseif op == "batch" then
@@ -518,6 +994,7 @@ local function apply_command(state, fields)
       if ids[entry.id] then
         if action == "pin" then
           entry.pinned = fields.value ~= "0"
+          invalidate_entry(entry)
           kept[#kept + 1] = entry
         end
       else
@@ -535,13 +1012,24 @@ local function apply_command(state, fields)
     local index = find_entry(history, fields.id or "")
     if index then
       history[index].url_title = fields.title or ""
+      invalidate_entry(history[index])
+      save(history)
+    end
+  elseif op == "set_ocr" then
+    local index = find_entry(history, fields.id or "")
+    if index then
+      history[index].ocr = fields.ocr or ""
+      invalidate_entry(history[index])
       save(history)
     end
   elseif op == "import" then
     remember(fields)
   elseif op == "forget" then
     local index = find_entry(history, fields.id or "")
-    if index then table.remove(history, index); save(history) end
+    if index then
+      table.remove(history, index)
+      save(history)
+    end
   end
 end
 
@@ -569,6 +1057,7 @@ function pime.init(config)
   end
   if type(s.capture_text) == "boolean" then settings.capture_text = s.capture_text end
   if type(s.capture_images) == "boolean" then settings.capture_images = s.capture_images end
+  if type(s.ocr_images) == "boolean" then settings.ocr_images = s.ocr_images end
   if type(s.capture_files) == "boolean" then settings.capture_files = s.capture_files end
   if type(s.source_app) == "boolean" then settings.source_app = s.source_app end
   if type(s.move_to_top) == "boolean" then settings.move_to_top = s.move_to_top end
@@ -601,9 +1090,13 @@ function pime.process(input)
       if fields.op == "add" or fields.id then
         if not settings.paused then remember(fields) end
       elseif type(event.text) == "string" and event.text ~= "" then
-        if not settings.paused then remember({ id = "legacy-" .. #event.text,
-          kind = "text", sub = "plain", text = event.text,
-          preview = preview(event.text, settings.preview_chars) }) end
+        if not settings.paused then
+          remember({
+            id = "legacy-" .. #event.text,
+            kind = "text", sub = "plain", text = event.text,
+            preview = preview(event.text, settings.preview_chars),
+          })
+        end
       end
       return empty(state)
     elseif action == 1 then
@@ -628,6 +1121,7 @@ function pime.process(input)
       if entry then
         if action == 4 then
           entry.pinned = not entry.pinned
+          invalidate_entry(entry)
         else
           for i = #history, 1, -1 do
             if history[i] == entry then table.remove(history, i); break end
@@ -665,18 +1159,21 @@ function pime.process(input)
         out.commands = { { type = "commit", text = entry.text } }
       else
         out.commands = { { type = "commit",
-                           text = encode_fields(meta_fields(entry), true) } }
+                           text = encode_fields(meta_fields(entry, nil), true) } }
       end
-      -- Reuse keeps the list warm for the next open.
-      if settings.move_to_top then
-        local at = find_entry(history, entry.id)
-        if at then
-          local used = table.remove(history, at)
-          used.use = (used.use or 1) + 1
-          used.time = math.max(used.time or 0, now_ms())
+      local at = find_entry(history, entry.id)
+      if at then
+        local used = table.remove(history, at)
+        used.use = (used.use or 1) + 1
+        local ts = now_ms()
+        if ts > 0 then used.time = math.max(used.time or 0, ts) end
+        invalidate_entry(used)
+        if settings.move_to_top then
           table.insert(history, 1, used)
-          save(history)
+        else
+          table.insert(history, math.min(at, #history + 1), used)
         end
+        save(history)
       end
     else
       out.commands = { { type = "hide_candidates" } }

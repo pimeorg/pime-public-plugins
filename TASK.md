@@ -1,5 +1,19 @@
 # TASK
 
+## 本轮：Windows 剪贴板功能、性能与 UI/UX 全面升级（2026-12-15）
+
+环境：Windows 11 / MSVC + Ninja / NDK WASM / pime-core + pime-public-plugin + pime-win。
+需求：用户要求将 Windows 剪贴板做好，做到功能完善、性能卓越、UI 美观、UX 体验好。
+
+> 开工前检查：近期各轮任务均已全部勾选；历史遗留「直配候选按预算排序」（4 项）与「CI 接入」（1 项）保持原状，本轮未改动。
+
+- [x] `pime-clipboard` 2.1.0：修复 `mask_secret` Lua 模式失效 bug；增加内存历史缓存、256 字节查表编解码与预计算索引；支持多关键词过滤、20,902 汉字拼音首字母与常见多音字缩写检索、`/` 原样数字检索、图片 OCR 文本索引（`ocr` / `op=set_ocr`）与 `ocr_images` 开关、按 `id` 精准编辑/备注、页签实时计数（`tc`）及运行态暂停切换（`op=set_paused`）
+- [x] 8 个 Windows 方案包升级 `pime-clipboard` 版本钉至 `2.1.0`，通过 `check_plugins`、`ctest --test-dir build/native` 并重新打包 `pime_schemes`
+- [x] 宿主异步采集与离线 OCR（`clipboard_io`）：剪贴板序号去重 + 防抖合并 + 后台线程编码图片/缩略图/落盘与相同内容哈希零重编码快路径；接入 Windows 原生 `Windows.Media.Ocr` 离线图片文字识别；扩展文本转换（JSON、全平台链接去追踪、PDF 断行修复、空白清理、大小写、Base64、URL 编解码）与 CSS 颜色解析；修复修饰键驻留导致的 `Shift+粘贴` 冲突
+- [x] 宿主全局呼出与交互控制器（`engine_clipboard` / `engine_main`）：支持热键开关（Toggle）、`RegisterHotKey` 冲突（`err=1409`）自动回退键盘钩子接管，以及无 TSF 焦点场景（桌面、资源管理器、终端、英文键盘）独立焦点呼出及回贴；`GetGUIThreadInfo` 智能光标定位；延迟安全回贴消除 IPC 竞态；搜索词非空时空格多词检索、`Shift+Enter`/`Shift+1..9` 纯文本粘贴、`Ctrl+C` 仅复制、删除/固定保持选中行、`Alt+Enter`/`F2` 详情预览、点击外部自动收起
+- [x] Direct2D 面板视觉与详情视图重构（`candidate_window`）：修复 `thumbnails_` 跨 RenderTarget 域导致 `EndDraw` 失败冻结的 bug，改为内存 WIC 位图 LRU + 容量池化渲染目标；全套像素对齐 D2D 矢量图标、分段胶囊页签与计数、语义标签配色、搜索词高亮、透明色块棋盘格、独立滚轮视口滚动与可拖拽滚动条、顶栏拖拽移动、内联高清大图/长文本详情预览与一键 OCR 提取
+- [x] 设置页修复与端到端回归测试（`settings_*` / `pime_win_tests`）：修复「剪贴板」设置页整数滑块拖拽坐标遗漏 `Page::Clipboard` 的 bug，支持 `--page clipboard` 直达剪贴板页，补充打开缓存目录与缓存统计展示，扩充 `pime_win_tests` 全链路自动化回归测试（6/6 套件 100% 通过）并重启引擎实测生效
+
 ## 本轮：Enter 恢复「原样上屏」（2026-12-06）
 
 环境：Windows 11 / pime-core + pime-win。用户反馈「拼音没上屏时按 Enter 应该

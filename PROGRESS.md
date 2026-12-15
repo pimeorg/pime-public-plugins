@@ -1,7 +1,23 @@
 # pime-public-plugin 进度
 
-更新：2026-12-04（剪贴板富功能，pime-clipboard 2.0.1）
+更新：2026-12-15（剪贴板功能、性能与 UI/UX 全面升级，pime-clipboard 2.1.0）
 
+## 2026-12-15：剪贴板全面升级（pime-clipboard 2.1.0 + pime-win）
+
+围绕「功能完善、性能卓越、UI 美观、UX 体验好」对插件与 Windows 宿主完成全栈重构：
+
+1. **插件 `pime-clipboard` 2.1.0**：
+   - 修复 Lua `mask_secret` 无效 `{16,}` 量词导致高熵密钥未脱敏的缺陷。
+   - 新增内存历史缓存（对比 `pime.store.get("history")` 原串自动同步）、256 字节查表 URL 编解码与条目级预计算搜索/标签缓存，大幅降低高频检索开销。
+   - 新增 20,902 汉字（`U+4E00..U+9FA5`）拼音首字母表与 102 个常见多音字首字母（如 `hyjy` 搜 `会议纪要`、`yhhz` 搜 `银行行长`）、空格分词多关键词 `AND` 过滤、前导 `/` 原样数字搜索。
+   - 新增离线图片 OCR 文本字段 `ocr`、`ocr_images` 设置项（`order: 94`）、`op=set_ocr`、`op=set_paused`、按 `id` 精确定位 `note`/`edit`，以及 6 类页签实时计数 `tc=all,text,img,url,files,pin`。
+2. **宿主 `pime-win` 性能、功能与 UI/UX**：
+   - **零阻塞异步采集与原生离线 OCR**：`WM_CLIPBOARDUPDATE` 序号去重 + 28ms 防抖合并 + UI 线程毫秒级内存快照，重负载 WIC PNG 编码、缩略图缩放、落盘、Windows 10/11 原生 WRL `Windows.Media.Ocr` 图片文字识别与网页标题抓取全部移至常驻后台线程；相同哈希资产直接复用缓存跳过重编码。
+   - **随处呼出与热键冲突兜底**：无 TSF 焦点时自动切换独立焦点弹窗模式（桌面、资源管理器、终端、英文键盘均可呼出、搜索并回贴）；再按热键自动收起；当 `RegisterHotKey` 因系统或其他软件占用返回 `1409` 时自动启用 `WH_KEYBOARD_LL` 热键兜底（含 `Win+V` 抑制开始菜单弹出）。
+   - **Direct2D Fluent 面板与内联详情预览**：修复 `thumbnails_` 跨 RenderTarget 域失效导致 `EndDraw` 冻结的渲染缺陷，引入 WIC 位图 LRU + 64px 分桶容量池化渲染目标；全套像素对齐矢量图标、胶囊计数页签、语义色彩标签、搜索高亮、棋盘格透明衬底、独立视口滚轮滚动与可拖拽滚动条、顶栏拖拽移动，以及 `Alt+Enter`/`F2`/眼睛按钮内联大图与长文本滚动预览。
+   - **交互细节与设置页修复**：`SendPasteKey` 自动释放驻留修饰键并配合延迟回贴消除竞态；删除/固定保持当前选中行；修复设置页 `DragPluginSetting` 遗漏 `Page::Clipboard` 的滑块坐标缺陷，新增 `--page clipboard` 直达、缓存统计与一键打开缓存目录。
+
+更新：2026-12-04（剪贴板富功能，pime-clipboard 2.0.1）
 ## 2026-12-04：剪贴板富功能
 
 用户要求对照 `_refs/DeskBox` 的剪贴板能力，补齐除 OCR、全局搜索合并、桌面

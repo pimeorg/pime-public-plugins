@@ -1,0 +1,24 @@
+name: clipboard-pinyin-initials-ocr-and-secret-mask
+steps:
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=zh-1&kind=text&sub=plain&text=%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81&preview=%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=img-1&kind=image&sub=image&preview=%E5%9B%BE%E7%89%87%20800x600&image_file=images%5Cimg-1.png&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 7, text: "\x1ePIMECLIP1&op=set_ocr&id=img-1&ocr=%E6%8A%A5%E9%94%80%E5%8F%91%E7%A5%A8%202026" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 1 }
+    expect: { handled: true }
+  - event: { type: clipboard, action: 3, text: "hyjy" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "会议纪要" }
+  - event: { type: clipboard, action: 3, text: "bxfp 2026" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "图片 800x600", comment: "图片·文" }

@@ -10,7 +10,7 @@ steps:
       commands:
         - type: show_candidates
           items:
-            - { text: beta, label: "id=legacy-4&kind=text&sub=plain&preview=beta&use=1" }
+            - { text: beta, label: "id=legacy-4&kind=text&sub=plain&preview=beta&use=1&tc=2%2C2%2C0%2C0%2C0%2C0" }
             - { text: alpha, label: "id=legacy-5&kind=text&sub=plain&preview=alpha&use=1" }
   - event: { type: clipboard, action: 3, text: "alp" }
     expect:
@@ -18,7 +18,7 @@ steps:
       commands:
         - type: show_candidates
           items:
-            - { text: alpha, label: "id=legacy-5&kind=text&sub=plain&preview=alpha&use=1" }
+            - { text: alpha, label: "id=legacy-5&kind=text&sub=plain&preview=alpha&use=1&tc=1%2C1%2C0%2C0%2C0%2C0" }
   - event: { type: candidate, index: 0 }
     expect:
       handled: true
