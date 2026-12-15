@@ -1,6 +1,6 @@
-description: 全拼词典翻译：音节串查词典，产出候选与分数
+description: 全拼词典翻译：分页二进制词库与词级语言模型，产出候选与分数
 id: pime-pinyin-translate
-version: 1.8.0
+version: 1.9.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -14,7 +14,7 @@ platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
 entry: pime_process
 capabilities: [workspace, asset.read, output.emit, surrounding.read]
 requires: [pime-pinyin-parse@^1.0]
-assets: [pinyin.dict, pinyin.full.dict, pinyin.full.idx,
+assets: [pinyin.dict, pinyin.pdict, pinyin.word.lm,
          pinyin.collocations, pinyin.lm]
 limits:
   memory_mb: 16
@@ -29,7 +29,9 @@ budget: { sync_us: 600, async_ms: 20 }
 settings:
   - { key: max_candidates, type: int, default: 4096, min: 1, max: 4096 }
   - { key: fuzzy, type: bool, default: true, label: 模糊音, description: 允许 z/zh、c/ch、s/sh、n/l、in/ing 等模糊匹配, scope: general, order: 32 }
+  - { key: external_dicts, type: bool, default: true, label: 外部词库, description: 启用用户导入与专业领域二进制词库, scope: general, order: 33 }
   - { key: collocation_weight, type: int, default: 500, min: 0, max: 2000 }
   - { key: context_lm_weight, type: int, default: 1000, min: 0, max: 3000 }
+  - { key: word_lm_weight, type: int, default: 800, min: 0, max: 3000 }
   - { key: english_passthrough, type: bool, default: true }
   - { key: mixed_uppercase, type: bool, default: true }

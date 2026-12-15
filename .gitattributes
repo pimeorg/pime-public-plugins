@@ -6,5 +6,6 @@ data/pinyin/pinyin.full.dict -text
 plugins/translate/pime-pinyin-translate/assets/pinyin.full.dict -text
 data/pinyin/pinyin.full.idx -text
 plugins/translate/pime-pinyin-translate/assets/pinyin.full.idx -text
+*.pdict -text
+*.lm -text
 # Keep this file itself LF: a CRLF attribute file is easy to misparse.
-.gitattributes -text

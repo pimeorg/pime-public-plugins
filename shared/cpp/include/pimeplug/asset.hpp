@@ -78,6 +78,44 @@ inline bool asset_open(const char* path, AssetHandle* out) {
     return true;
 }
 
+/* Lists assets under `prefix` (e.g. "@dicts") or the plugin asset dir when
+ * prefix is null/empty. Visits each path string via `fn(const char*, uint32_t)`. */
+template <class F>
+inline bool asset_list(const char* prefix, F&& fn) {
+    uint8_t request[256];
+    Writer w(request, sizeof(request));
+    if (prefix && prefix[0]) {
+        w.map(1);
+        w.key("prefix");
+        w.text(prefix);
+    } else {
+        w.map(0);
+    }
+    if (!w.ok()) return false;
+
+    uint8_t response[8192];
+    uint32_t response_len = 0;
+    if (!detail::asset_call(detail::kAssetList, request, w.size(), response,
+                            sizeof(response), &response_len))
+        return false;
+    Span result;
+    if (!detail::envelope_ok(response, response_len, &result)) return false;
+    ArrayView arr = ArrayView::of(result);
+    if (!arr.valid) return false;
+    for (uint64_t i = 0; i < arr.count; ++i) {
+        Span item = arr.at(i);
+        if (!item.valid() || item.major() != 3) continue;
+        const uint8_t* p = item.p;
+        uint8_t major = 0;
+        uint64_t n = 0;
+        if (read_head(&p, item.e, &major, &n) &&
+            n > 0 && n <= static_cast<uint64_t>(item.e - p)) {
+            fn(reinterpret_cast<const char*>(p), static_cast<uint32_t>(n));
+        }
+    }
+    return true;
+}
+
 inline bool asset_size(AssetHandle handle, uint32_t* size) {
     uint8_t request[128];
     Writer w(request, sizeof(request));

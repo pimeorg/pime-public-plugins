@@ -12,6 +12,7 @@
 #include <pimeplug/cbor.hpp>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
@@ -44,8 +45,16 @@ int sim_tz_minutes() {
 }
 
 bool load_asset(const std::string& path, std::vector<uint8_t>* out) {
-    if (g_asset_dir.empty()) return false;
-    std::ifstream file(g_asset_dir + "/" + path, std::ios::binary);
+    std::string full;
+    if (path.rfind("@dicts/", 0) == 0) {
+        const char* ddir = std::getenv("SIM_DICTS_DIR");
+        if (!ddir || !ddir[0]) return false;
+        full = std::string(ddir) + "/" + path.substr(7);
+    } else {
+        if (g_asset_dir.empty()) return false;
+        full = g_asset_dir + "/" + path;
+    }
+    std::ifstream file(full, std::ios::binary);
     if (!file) return false;
     out->assign(std::istreambuf_iterator<char>(file),
                 std::istreambuf_iterator<char>());
@@ -99,6 +108,38 @@ pime_status pime_host_asset(const uint8_t* op, const uint8_t* in, uint32_t in_le
         if (!request.valid) return PIME_INVALID;
     }
     const uint8_t opcode = *op;
+    if (opcode == 0) { /* list */
+        const char* prefix = nullptr;
+        uint32_t prefix_len = 0;
+        request.text("prefix", &prefix, &prefix_len);
+        std::string pref(prefix ? prefix : "", prefix_len);
+        std::vector<std::string> names;
+        if (pref == "@dicts" || pref == "@dicts/") {
+            const char* ddir = std::getenv("SIM_DICTS_DIR");
+            if (ddir && ddir[0] && std::filesystem::exists(ddir)) {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(ddir)) {
+                    if (!entry.is_regular_file()) continue;
+                    std::string rel = std::filesystem::relative(entry.path(), ddir).generic_string();
+                    names.push_back("@dicts/" + rel);
+                }
+            }
+        } else if (!g_asset_dir.empty() && std::filesystem::exists(g_asset_dir)) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(g_asset_dir)) {
+                if (!entry.is_regular_file()) continue;
+                names.push_back(std::filesystem::relative(entry.path(), g_asset_dir).generic_string());
+            }
+        }
+        Writer w(out, cap);
+        w.map(2);
+        w.key("status");
+        w.u64(0);
+        w.key("result");
+        w.array(names.size());
+        for (const auto& name : names)
+            w.text(name.data(), static_cast<uint32_t>(name.size()));
+        if (out_len) *out_len = w.size();
+        return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
+    }
     if (opcode == 1) { /* open */
         const char* path = nullptr;
         uint32_t path_len = 0;

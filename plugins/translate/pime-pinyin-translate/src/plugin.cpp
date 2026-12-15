@@ -28,6 +28,7 @@
 #include <pimeplug/cbor.hpp>
 #include <pimeplug/dict.hpp>
 #include <pimeplug/memory.hpp>
+#include <pimeplug/pdict.hpp>
 #include <pimeplug/pinyin.hpp>
 #include <pimeplug/utf8.hpp>
 #include <pimeplug/workspace.hpp>
@@ -44,21 +45,12 @@ constexpr uint32_t kMaxSyllableTypes = 512;
 constexpr uint32_t kSyllableHashSlots = 1024;
 constexpr uint32_t kMatchLengths = 7;
 constexpr uint32_t kDictBytes = 6 * 1024 * 1024;
-/* Complete rime-wanxiang word list (1.6M entries). It is not walked entry by
- * entry: only exact, complete-syllable readings are looked up in it, so the
- * rare words the compact lattice skips are still reachable at full pinyin.
- * The file stays on disk: a small sparse index (one key per 4 KB block) finds
- * the block, one window read pulls it in, and only the matching lines are
- * copied into the per-compose arena below. 45 MB never enters linear memory. */
-constexpr uint32_t kFullBlock = 4 * 1024;
-constexpr uint32_t kFullWindow = kFullBlock + 512;
-constexpr uint32_t kFullIndexMax = 16384;
-constexpr uint32_t kFullIndexKey = 64;
-constexpr uint32_t kFullIndexRecord = 72; /* offset + key_len + key[64], padded */
-/* "全部" asks for every candidate the dictionary can offer. The beam below
- * only keeps its best kBeam paths, so full-input dictionary matches are also
- * recorded separately; this is the ceiling for that list (and for the
- * translated output), not a display preference. */
+/* Paged binary dictionaries (PDICT v1) and word-level bigram LM (PLM1) share
+ * one 512 KB LRU page cache (128 * 4 KB). Neither the 1.61M full dictionary
+ * nor any mounted external/domain .pdict files enter static linear memory. */
+constexpr uint32_t kPageCacheSlots = 256;
+constexpr uint32_t kMaxExtDicts = 16;
+constexpr uint32_t kMaxActivePacks = 16;
 constexpr uint32_t kMaxCandidates = 4096;
 constexpr uint32_t kMaxDirect = 4096;
 constexpr uint32_t kBeam = 16;
@@ -100,42 +92,35 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_dict[kDictBytes];
 uint32_t g_dict_len = 0;
 bool g_dict_loaded = false;
-AssetHandle g_full_asset;
-uint32_t g_full_len = 0;
-uint32_t g_full_body = 0;
-bool g_full_loaded = false;
-/* Sliding window over pinyin.full.dict. Only this much of the 45 MB file is
- * ever resident; every line the search touches is parsed out of the window. */
-uint8_t g_full_win[kFullWindow + 128];
-uint32_t g_full_win_off = 0;
-uint32_t g_full_win_len = 0;
 
-/* Sparse index over the full list: the first data line at or after every
- * kFullBlock boundary. Generated with the dictionary (tools/pinyin_merge
- * --index-out) so the plugin never streams the 45 MB file at startup. */
-struct FullBlock {
-    uint32_t offset;
-    uint8_t key_len;
-    char key[kFullIndexKey];
+PageCache<kPageCacheSlots> g_page_cache;
+PDict g_main_pdict;
+bool g_main_pdict_loaded = false;
+
+struct ExtDictSlot {
+    PDict dict;
+    char path[96];
+    uint32_t path_len = 0;
+    bool is_pack = false;
+    char pack_id[32];
+    uint32_t pack_id_len = 0;
 };
-static_assert(sizeof(FullBlock) == kFullIndexRecord,
-              "index record layout must match tools/pinyin_merge");
 
-struct FullIndexHeader {
-    char magic[4];
-    uint32_t block;
-    uint32_t count;
-    uint32_t record;
-};
-static_assert(sizeof(FullIndexHeader) == 16,
-              "index header layout must match tools/pinyin_merge");
+ExtDictSlot g_ext_dicts[kMaxExtDicts];
+uint32_t g_ext_dict_count = 0;
+bool g_ext_dicts_loaded = false;
+bool g_external_dicts_enabled = true;
 
-alignas(8) uint8_t g_full_index[kFullIndexMax * kFullIndexRecord + 64];
-uint32_t g_full_block_count = 0;
+char g_active_packs[kMaxActivePacks][32];
+uint32_t g_active_pack_lens[kMaxActivePacks];
+uint32_t g_active_pack_count = 0;
 
-FullBlock* full_blocks() {
-    return reinterpret_cast<FullBlock*>(g_full_index);
-}
+WordLm g_word_lm;
+bool g_word_lm_loaded = false;
+uint32_t g_word_lm_weight = 800;
+char g_context_word[16];
+uint32_t g_context_word_len = 0;
+
 bool g_fuzzy = true;
 bool g_english_passthrough = true;
 uint32_t g_max_candidates = 4096;
@@ -376,6 +361,8 @@ struct Path {
     int32_t score;
     uint32_t last_cp;
     uint8_t words;
+    uint8_t last_word_off;
+    uint8_t last_word_len;
 };
 
 Path g_beam[kMaxInputBytes + 1][kBeam];
@@ -706,11 +693,36 @@ void lm_sort(Candidate* a, uint32_t n) {
 /* Applies the leading-context LM term to each candidate and re-ranks stably.
  * Only the first character is conditioned on the context; the internal word
  * score already comes from the dictionary/beam. */
+int32_t word_lm_join_score(const char* w1, uint32_t len1,
+                           const char* w2, uint32_t len2) {
+    if (g_word_lm_weight == 0 || !g_word_lm.valid() || len1 == 0 || len2 == 0)
+        return 0;
+    int16_t q8 = 0;
+    if (!g_word_lm.lookup(g_page_cache, w1, len1, w2, len2, &q8)) return 0;
+    /* q8 is log2 P(w2|w1) * 256 (<= 0). Convert relative to a -10 bit floor
+     * into a smooth positive cohesion bonus clamped to [0, 7000] so unseen
+     * pairs remain neutral while genuine word transitions win beam search. */
+    int32_t delta = static_cast<int32_t>(q8) + 2560;
+    if (delta <= 0) return 0;
+    int32_t bonus = (delta * static_cast<int32_t>(g_word_lm_weight)) / 256;
+    if (bonus > 7000) bonus = 7000;
+    return bonus;
+}
+
+/* Applies the leading-context LM term (char n-gram + word bigram) to each
+ * candidate and re-ranks stably. */
 void apply_context_lm(Candidate* list, uint32_t count) {
-    if (g_context_len == 0) return;
+    if (g_context_len == 0 && g_context_word_len == 0) return;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t cp = first_codepoint(list[i].text, list[i].len);
-        const int32_t delta = context_lead_score(cp);
+        int32_t delta = 0;
+        if (g_context_len > 0) {
+            const uint32_t cp = first_codepoint(list[i].text, list[i].len);
+            delta += context_lead_score(cp);
+        }
+        if (g_context_word_len > 0 && list[i].len > 0) {
+            delta += word_lm_join_score(g_context_word, g_context_word_len,
+                                        list[i].text, list[i].len);
+        }
         if (delta == 0) continue;
         const int64_t s = static_cast<int64_t>(list[i].score) + delta;
         list[i].score = s < 0 ? 0 : static_cast<uint32_t>(s);
@@ -718,181 +730,44 @@ void apply_context_lm(Candidate* list, uint32_t count) {
     lm_sort(list, count);
 }
 
-/* ------------------------------------------------------- full word list */
+/* ------------------------------------------- paged binary dicts & overlay */
 
-/* The full list is line-oriented and sorted by key, so an exact reading is a
- * contiguous line range found by binary search. Only complete syllables are
- * looked up here; the compact lattice keeps handling initials, partial
- * syllables and fuzzy spellings, where its smaller index is what makes the
- * per-keystroke scan affordable. */
-
-struct FullLine {
-    const char* key;
-    const char* text;
-    uint32_t key_len;
-    uint32_t text_len;
-    uint32_t freq;
-    uint32_t start;
-    uint32_t next;
-};
-
-/* Serves a range from the sliding window, reloading it when the requested
- * bytes are not already inside. The pointer is only valid until the next
- * full_read/full_line; callers copy anything that must outlive it. */
-bool full_read(uint32_t off, uint32_t len, const uint8_t** out,
-               uint32_t* out_len) {
-    if (!g_full_asset.valid() || off >= g_full_len || len == 0) return false;
-    if (len > g_full_len - off) len = g_full_len - off;
-    if (!(off >= g_full_win_off &&
-          off + len <= g_full_win_off + g_full_win_len)) {
-        uint32_t want = kFullWindow;
-        if (want > g_full_len - off) want = g_full_len - off;
-        uint32_t got = 0;
-        if (!asset_read(g_full_asset, off, want, g_full_win,
-                        sizeof(g_full_win), &got) ||
-            got == 0)
-            return false;
-        g_full_win_off = off;
-        g_full_win_len = got;
+bool is_pack_active(const char* id, uint32_t id_len) {
+    for (uint32_t i = 0; i < g_active_pack_count; ++i) {
+        if (g_active_pack_lens[i] == id_len &&
+            Frame::equal(g_active_packs[i], id_len, id, id_len))
+            return true;
     }
-    *out = g_full_win + (off - g_full_win_off);
-    *out_len = len;
-    return true;
+    return false;
 }
 
-bool full_line(uint32_t pos, FullLine* line) {
-    if (pos < g_full_body || pos >= g_full_len) return false;
-    /* A line is at most 67 bytes in the shipped asset. 128 bytes on either
-     * side of `pos` therefore always covers the line containing it. */
-    uint32_t begin = pos > 128 ? pos - 128 : g_full_body;
-    if (begin < g_full_body) begin = g_full_body;
-    uint32_t end = pos + 128;
-    if (end > g_full_len) end = g_full_len;
-    const uint8_t* bytes = nullptr;
-    uint32_t got = 0;
-    if (!full_read(begin, end - begin, &bytes, &got)) return false;
-    const char* data = reinterpret_cast<const char*>(bytes);
-
-    uint32_t start = pos - begin;
-    while (start > 0 && data[start - 1] != '\n') --start;
-    uint32_t stop = start;
-    while (stop < got && data[stop] != '\n' && data[stop] != '\r') ++stop;
-    if (start == stop || data[start] == '#') return false;
-
-    uint32_t field = 0;
-    uint32_t field_start = start;
-    const char* k = nullptr;
-    uint32_t kl = 0;
-    const char* t = nullptr;
-    uint32_t tl = 0;
-    uint32_t f = 0;
-    for (uint32_t i = start; i <= stop; ++i) {
-        if (i != stop && data[i] != '\t') continue;
-        const uint32_t len = i - field_start;
-        if (field == 0) {
-            k = data + field_start;
-            kl = len;
-        } else if (field == 1) {
-            t = data + field_start;
-            tl = len;
-        } else {
-            dict_parse_freq(data + field_start, len, &f);
-            break;
-        }
-        ++field;
-        field_start = i + 1;
-    }
-    if (!k || !t || kl == 0 || tl == 0 || f == 0) return false;
-
-    uint32_t next = stop;
-    while (next < got && (data[next] == '\n' || data[next] == '\r')) ++next;
-    line->key = k;
-    line->key_len = kl;
-    line->text = t;
-    line->text_len = tl;
-    line->freq = f;
-    line->start = begin + start;
-    line->next = begin + next;
-    return true;
+bool is_ext_active(const ExtDictSlot& slot) {
+    if (!g_external_dicts_enabled || !slot.dict.valid()) return false;
+    if (!slot.is_pack) return true;
+    return is_pack_active(slot.pack_id, slot.pack_id_len);
 }
 
-int32_t bytes_compare(const char* a, uint32_t alen, const char* b,
-                      uint32_t blen) {
-    const uint32_t n = alen < blen ? alen : blen;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+bool is_delta_suppressed(const char* key, uint32_t key_len,
+                         const char* text, uint32_t text_len) {
+    if (!g_external_dicts_enabled) return false;
+    for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+        const ExtDictSlot& slot = g_ext_dicts[d];
+        if (!slot.dict.valid() || !slot.dict.is_delta()) continue;
+        if (slot.is_pack && !is_pack_active(slot.pack_id, slot.pack_id_len))
+            continue;
+        bool blocked = false;
+        slot.dict.lookup_exact(
+            g_page_cache, key, key_len,
+            [&](const char*, uint32_t, const char* et, uint32_t et_len,
+                int32_t freq) {
+                if (freq < 0 && et_len == text_len &&
+                    Frame::equal(et, et_len, text, text_len)) {
+                    blocked = true;
+                }
+            });
+        if (blocked) return true;
     }
-    return alen < blen ? -1 : (alen > blen ? 1 : 0);
-}
-
-/* First line whose key is >= `key`. */
-uint32_t full_lower_bound(const char* key, uint32_t key_len) {
-    if (g_full_block_count == 0) return g_full_len;
-
-    /* First block whose first key is >= `key`, then back up one block: a run
-     * of equal keys can start before that boundary, and the first matching
-     * line must be found, not the first block that happens to begin with the
-     * same key. */
-    FullBlock* blocks = full_blocks();
-    uint32_t lo = 0;
-    uint32_t hi = g_full_block_count;
-    while (lo < hi) {
-        const uint32_t mid = lo + (hi - lo) / 2;
-        const FullBlock& block = blocks[mid];
-        if (bytes_compare(block.key, block.key_len, key, key_len) < 0)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    const uint32_t index = lo ? lo - 1 : 0;
-    const uint32_t block_start = blocks[index].offset;
-    const uint32_t next_start = index + 1 < g_full_block_count
-                                    ? blocks[index + 1].offset
-                                    : g_full_len;
-    if (next_start <= block_start) return block_start;
-
-    const uint32_t scan_len = next_start - block_start;
-    uint32_t extra = 128;
-    const uint32_t available = g_full_len - block_start;
-    if (scan_len + extra > available) extra = available - scan_len;
-
-    const uint32_t base = block_start > 128 ? block_start - 128 : g_full_body;
-    const uint32_t need = (block_start - base) + scan_len + extra;
-    if (need > kFullWindow) {
-        /* Huge gap (malformed asset): fall back to the line walk. */
-        uint32_t pos = block_start;
-        FullLine line;
-        while (pos < next_start && full_line(pos, &line)) {
-            if (bytes_compare(line.key, line.key_len, key, key_len) >= 0)
-                return line.start;
-            pos = line.next;
-        }
-        return next_start;
-    }
-
-    const uint8_t* data = nullptr;
-    uint32_t got = 0;
-    if (!full_read(base, need, &data, &got)) return g_full_len;
-    const uint32_t prefix = block_start - base;
-    if (got < prefix) return g_full_len;
-    const char* lines = reinterpret_cast<const char*>(data) + prefix;
-    const uint32_t avail = got - prefix;
-
-    uint32_t off = 0;
-    while (off < scan_len && off < avail) {
-        uint32_t end = off;
-        while (end < avail && lines[end] != '\n' && lines[end] != '\r')
-            ++end;
-        uint32_t line_key_len = 0;
-        while (off + line_key_len < end && lines[off + line_key_len] != '\t')
-            ++line_key_len;
-        if (bytes_compare(lines + off, line_key_len, key, key_len) >= 0)
-            return block_start + off;
-        off = end;
-        while (off < avail && (lines[off] == '\n' || lines[off] == '\r'))
-            ++off;
-    }
-    return next_start;
+    return false;
 }
 
 void record_direct(const Entry& entry, int32_t score);
@@ -902,11 +777,8 @@ void insert_edge(uint32_t position, uint32_t syllables, const Entry& entry,
 
 void add_exact_edge(const char* key, uint32_t key_len, const char* text,
                     uint32_t text_len, uint32_t freq, uint32_t syllables,
-                    uint32_t start, uint32_t next) {
-    /* `key`/`text` point into the reusable read window. Copy both into the
-     * per-compose arena; the edge and direct tables keep these pointers until
-     * compose finishes. A shipped line is at most 67 bytes, so this check
-     * only rejects malformed or unrelated assets. */
+                    uint32_t start, uint32_t next, int32_t extra_bias = 0,
+                    int32_t penalty = 0) {
     if (text_len == 0 || syllables == 0 || syllables > kMaxSyllables ||
         key_len == 0 || key_len + text_len + 2 > kPathBytes ||
         g_exact_text_count == kDirectPool)
@@ -931,6 +803,7 @@ void add_exact_edge(const char* key, uint32_t key_len, const char* text,
 
     int32_t score = static_cast<int32_t>(entry.score) - kContextLog;
     score += kWordBonus * static_cast<int32_t>(next - start - 1);
+    score += extra_bias - penalty;
     const bool whole = start == 0 && next == g_input_len;
     if (whole && g_exact_direct_count < kDirectPool) {
         g_exact_direct[g_exact_direct_count] = entry;
@@ -941,29 +814,65 @@ void add_exact_edge(const char* key, uint32_t key_len, const char* text,
                 entry.last_cp);
 }
 
-/* Walks the complete-syllable readings of g_input from `start`, pruning any
- * branch the full list has no key prefix for. `key` already holds the
- * syllables consumed so far, space separated. */
+bool any_pdict_has_prefix(const char* key, uint32_t key_len) {
+    bool found = false;
+    if (g_main_pdict.valid()) {
+        g_main_pdict.lookup_prefix(
+            g_page_cache, key, key_len, 1,
+            [&](const char*, uint32_t, const char*, uint32_t, int32_t) {
+                found = true;
+            });
+        if (found) return true;
+    }
+    if (g_external_dicts_enabled) {
+        for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+            if (!is_ext_active(g_ext_dicts[d])) continue;
+            g_ext_dicts[d].dict.lookup_prefix(
+                g_page_cache, key, key_len, 1,
+                [&](const char*, uint32_t, const char*, uint32_t, int32_t) {
+                    found = true;
+                });
+            if (found) return true;
+        }
+    }
+    return false;
+}
+
+/* Walks complete-syllable readings from `start` against g_main_pdict and all
+ * active external/pack/delta .pdict overlays, pruning dead prefixes via O(log B)
+ * block index lookups. */
 void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
                 uint32_t key_len) {
     if (syllables > 0) {
-        const uint32_t at = full_lower_bound(key, key_len);
-        bool has_prefix = false;
-        FullLine line;
-        if (full_line(at, &line)) {
-            has_prefix =
-                line.key_len >= key_len &&
-                Frame::equal(line.key, key_len, key, key_len);
+        const bool has_prefix = any_pdict_has_prefix(key, key_len);
+        if (syllables >= 2 && g_main_pdict.valid()) {
+            g_main_pdict.lookup_exact(
+                g_page_cache, key, key_len,
+                [&](const char* ek, uint32_t ek_len, const char* et,
+                    uint32_t et_len, int32_t freq) {
+                    if (freq <= 0) return;
+                    if (is_delta_suppressed(ek, ek_len, et, et_len)) return;
+                    add_exact_edge(ek, ek_len, et, et_len,
+                                   static_cast<uint32_t>(freq), syllables,
+                                   start, pos, g_main_pdict.weight_bias(), 0);
+                });
         }
-        if (syllables >= 2) {
-            uint32_t offset = at;
-            while (full_line(offset, &line)) {
-                if (line.key_len != key_len ||
-                    !Frame::equal(line.key, key_len, key, key_len))
-                    break;
-                add_exact_edge(line.key, line.key_len, line.text,
-                               line.text_len, line.freq, syllables, start, pos);
-                offset = line.next;
+        if (g_external_dicts_enabled) {
+            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+                const ExtDictSlot& slot = g_ext_dicts[d];
+                if (!is_ext_active(slot)) continue;
+                slot.dict.lookup_exact(
+                    g_page_cache, key, key_len,
+                    [&](const char* ek, uint32_t ek_len, const char* et,
+                        uint32_t et_len, int32_t freq) {
+                        if (freq <= 0) return;
+                        if (!slot.dict.is_delta() &&
+                            is_delta_suppressed(ek, ek_len, et, et_len))
+                            return;
+                        add_exact_edge(ek, ek_len, et, et_len,
+                                       static_cast<uint32_t>(freq), syllables,
+                                       start, pos, slot.dict.weight_bias(), 0);
+                    });
             }
         }
         if (!has_prefix || syllables == kMaxSyllables) return;
@@ -989,79 +898,126 @@ void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
     }
 }
 
-/* Exact full-list edges for every complete-syllable span starting here. */
+/* Exact full-list and external-dict edges for every complete-syllable span. */
 void exact_edges(uint32_t position) {
     char key[64];
     exact_walk(position, position, 0, key, 0);
 }
 
-bool load_full() {
-    if (g_full_loaded) return g_full_asset.valid();
-    g_full_loaded = true;
-    if (!asset_open("pinyin.full.dict", &g_full_asset)) return false;
-    uint32_t size = 0;
-    if (!asset_size(g_full_asset, &size) || size == 0) {
-        asset_close(g_full_asset);
-        g_full_asset = AssetHandle{};
-        return false;
-    }
-    g_full_len = size;
-    g_full_win_off = 0;
-    g_full_win_len = 0;
-    g_full_block_count = 0;
+/* O(log B) initials (简拼) lookup across the full 1.61M PDict and all active
+ * external/domain .pdict overlays. Unlocks abbreviations for rare idioms and
+ * imported domain dictionaries without scanning linear memory. */
+void initials_edges(uint32_t position) {
+    const uint32_t remaining = g_input_len - position;
+    if (remaining < 2) return;
+    const char c0 = g_input[position];
+    if (c0 == 'i' || c0 == 'u' || c0 == 'v') return;
+    const uint32_t max_len = remaining < kMaxSyllables ? remaining : kMaxSyllables;
+    for (uint32_t len = 2; len <= max_len; ++len) {
+        const char cl = g_input[position + len - 1];
+        if (cl == 'i' || cl == 'u' || cl == 'v') break;
+        if (g_has_breaks && crosses_break(position, len)) break;
+        const char* init = g_input + position;
+        const bool is_whole_syllable_guess =
+            g_input_syllable && position == 0 && len == g_input_len;
+        const int32_t split_pen = is_whole_syllable_guess ? kSplitGuessCost : 0;
 
-    /* The sparse index is generated from the dictionary, so the plugin never
-     * walks the 45 MB file at startup. Format: 16-byte header + FullBlock
-     * records (see tools/pinyin_merge --index-out). */
-    AssetHandle index;
-    if (!asset_open("pinyin.full.idx", &index)) {
-        asset_close(g_full_asset);
-        g_full_asset = AssetHandle{};
-        return false;
-    }
-    FullIndexHeader header{};
-    uint32_t got = 0;
-    bool ok = asset_read(index, 0, sizeof(header),
-                         reinterpret_cast<uint8_t*>(&header),
-                         sizeof(header) + 64, &got) &&
-              got == sizeof(header) && header.magic[0] == 'P' &&
-              header.magic[1] == 'F' && header.magic[2] == 'I' &&
-              header.magic[3] == '1' && header.block == kFullBlock &&
-              header.record == kFullIndexRecord && header.count > 0 &&
-              header.count <= kFullIndexMax;
-    uint32_t index_size = 0;
-    if (ok) {
-        ok = asset_size(index, &index_size) &&
-             index_size == sizeof(header) +
-                               header.count * kFullIndexRecord;
-    }
-    if (ok) {
-        got = 0;
-        ok = asset_read(index, sizeof(header),
-                        header.count * kFullIndexRecord, g_full_index,
-                        sizeof(g_full_index), &got) &&
-            got == header.count * kFullIndexRecord;
-    }
-    asset_close(index);
-    if (!ok) {
-        asset_close(g_full_asset);
-        g_full_asset = AssetHandle{};
-        return false;
-    }
+        auto emit_init = [&](const char* ek, uint32_t ek_len, const char* et,
+                             uint32_t et_len, int32_t freq, int32_t bias,
+                             bool skip_suppress) {
+            if (freq <= 0) return;
+            if (!skip_suppress && is_delta_suppressed(ek, ek_len, et, et_len))
+                return;
+            /* Count omitted letters: key_len - (len - 1) spaces - len typed. */
+            const uint32_t non_space = ek_len >= (len - 1) ? ek_len - (len - 1) : len;
+            const uint32_t omitted = non_space > len ? non_space - len : 0;
+            const int32_t penalty =
+                static_cast<int32_t>(omitted) * kAbbrevCost + split_pen;
+            add_exact_edge(ek, ek_len, et, et_len,
+                           static_cast<uint32_t>(freq), len, position,
+                           position + len, bias, penalty);
+        };
 
-    FullBlock* blocks = full_blocks();
-    for (uint32_t i = 0; i < header.count; ++i) {
-        if (blocks[i].offset >= g_full_len ||
-            blocks[i].key_len > kFullIndexKey ||
-            (i > 0 && blocks[i].offset <= blocks[i - 1].offset)) {
-            asset_close(g_full_asset);
-            g_full_asset = AssetHandle{};
-            return false;
+        if (g_main_pdict.valid()) {
+            g_main_pdict.lookup_initials(
+                g_page_cache, init, len, 16,
+                [&](const char* ek, uint32_t ek_len, const char* et,
+                    uint32_t et_len, int32_t freq) {
+                    emit_init(ek, ek_len, et, et_len, freq,
+                              g_main_pdict.weight_bias(), false);
+                });
+        }
+        if (g_external_dicts_enabled) {
+            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+                const ExtDictSlot& slot = g_ext_dicts[d];
+                if (!is_ext_active(slot)) continue;
+                slot.dict.lookup_initials(
+                    g_page_cache, init, len, 16,
+                    [&](const char* ek, uint32_t ek_len, const char* et,
+                        uint32_t et_len, int32_t freq) {
+                        emit_init(ek, ek_len, et, et_len, freq,
+                                  slot.dict.weight_bias(), slot.dict.is_delta());
+                    });
+            }
         }
     }
-    g_full_block_count = header.count;
-    g_full_body = blocks[0].offset;
-    return true;
+}
+
+bool ends_with(const char* s, uint32_t slen, const char* suf, uint32_t suflen) {
+    if (slen < suflen) return false;
+    return Frame::equal(s + slen - suflen, suflen, suf, suflen);
+}
+
+void load_external_dicts() {
+    if (g_ext_dicts_loaded) return;
+    g_ext_dicts_loaded = true;
+    g_ext_dict_count = 0;
+    asset_list("@dicts", [&](const char* path, uint32_t len) {
+        if (g_ext_dict_count >= kMaxExtDicts) return;
+        if (len >= 96 || !ends_with(path, len, ".pdict", 6)) return;
+        char zpath[96];
+        for (uint32_t i = 0; i < len; ++i) zpath[i] = path[i];
+        zpath[len] = '\0';
+        ExtDictSlot& slot = g_ext_dicts[g_ext_dict_count];
+        if (!slot.dict.open(zpath)) return;
+        for (uint32_t i = 0; i < len; ++i) slot.path[i] = path[i];
+        slot.path[len] = '\0';
+        slot.path_len = len;
+        slot.is_pack = false;
+        slot.pack_id_len = 0;
+        /* Files under @dicts/packs/<id>.pdict are gated by pime-dict-packs. */
+        const char kPackPrefix[] = "@dicts/packs/";
+        constexpr uint32_t kPackPrefixLen = 13;
+        if (len > kPackPrefixLen + 6 &&
+            Frame::equal(path, kPackPrefixLen, kPackPrefix, kPackPrefixLen)) {
+            const uint32_t id_len = len - kPackPrefixLen - 6;
+            if (id_len > 0 && id_len < sizeof(slot.pack_id)) {
+                slot.is_pack = true;
+                for (uint32_t i = 0; i < id_len; ++i)
+                    slot.pack_id[i] = path[kPackPrefixLen + i];
+                slot.pack_id[id_len] = '\0';
+                slot.pack_id_len = id_len;
+            }
+        }
+        ++g_ext_dict_count;
+    });
+}
+
+void load_word_lm() {
+    if (g_word_lm_loaded) return;
+    g_word_lm_loaded = true;
+    if (g_external_dicts_enabled && g_word_lm.open("@dicts/word.lm")) return;
+    g_word_lm.open("pinyin.word.lm");
+}
+
+bool load_full() {
+    if (!g_main_pdict_loaded) {
+        g_main_pdict_loaded = true;
+        g_main_pdict.open("pinyin.pdict");
+    }
+    load_external_dicts();
+    load_word_lm();
+    return g_main_pdict.valid();
 }
 
 /* O(1) exact whole-word index over the compact dictionary, keyed by spaceless
@@ -1801,6 +1757,7 @@ void build_edges(uint32_t position) {
         align_entry(entry, position);
     }
     exact_edges(position);
+    initials_edges(position);
 }
 
 void insert_path(uint32_t position, const Path& path, int32_t score) {
@@ -1851,6 +1808,8 @@ void compose(bool ranked = true) {
     g_beam[0][0].len = 0;
     g_beam[0][0].score = 0;
     g_beam[0][0].words = 0;
+    g_beam[0][0].last_word_off = 0;
+    g_beam[0][0].last_word_len = 0;
     g_beam_count[0] = 1;
 
     for (uint32_t i = 0; i < g_input_len; ++i) {
@@ -1871,12 +1830,17 @@ void compose(bool ranked = true) {
                     next.len = base.len + edge.text_len;
                     next.words = static_cast<uint8_t>(base.words + 1);
                     next.last_cp = edge.last_cp;
-                    /* A word boundary is where the character bigram model
-                     * applies: 他 + 们 is a natural pair, 他 + 猫 is not. */
-                    const int32_t join =
-                        base.len ? collocation_score(base.last_cp,
-                                                     edge.first_cp)
-                                 : 0;
+                    next.last_word_off = static_cast<uint8_t>(base.len);
+                    next.last_word_len = static_cast<uint8_t>(edge.text_len);
+                    int32_t join = 0;
+                    if (base.len) {
+                        join = collocation_score(base.last_cp, edge.first_cp);
+                        if (base.last_word_len > 0 && p < 10 && e < 6) {
+                            join += word_lm_join_score(
+                                base.text + base.last_word_off,
+                                base.last_word_len, edge.text, edge.text_len);
+                        }
+                    }
                     insert_path(edge.next, next, base.score + edge.score + join);
                 }
             }
@@ -2259,14 +2223,18 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_dict_loaded = false;
     g_dict_len = 0;
-    if (g_full_asset.valid()) asset_close(g_full_asset);
-    g_full_asset = AssetHandle{};
-    g_full_loaded = false;
-    g_full_len = 0;
-    g_full_body = 0;
-    g_full_win_off = 0;
-    g_full_win_len = 0;
-    g_full_block_count = 0;
+    g_main_pdict.close();
+    g_main_pdict_loaded = false;
+    for (uint32_t i = 0; i < g_ext_dict_count; ++i) g_ext_dicts[i].dict.close();
+    g_ext_dict_count = 0;
+    g_ext_dicts_loaded = false;
+    g_external_dicts_enabled = true;
+    g_active_pack_count = 0;
+    g_word_lm.close();
+    g_word_lm_loaded = false;
+    g_word_lm_weight = 800;
+    g_context_word_len = 0;
+    g_page_cache.clear();
     g_exact_direct_count = 0;
     g_exact_text_count = 0;
     g_entry_count = 0;
@@ -2310,8 +2278,13 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
             g_collocation_weight = static_cast<uint32_t>(value);
         if (settings.uint("context_lm_weight", &value) && value <= 3000)
             g_context_lm_weight = static_cast<uint32_t>(value);
+        if (settings.uint("word_lm_weight", &value) && value <= 3000)
+            g_word_lm_weight = static_cast<uint32_t>(value);
         bool fuzzy = true;
         if (settings.boolean("fuzzy", &fuzzy)) g_fuzzy = fuzzy;
+        bool ext = true;
+        if (settings.boolean("external_dicts", &ext))
+            g_external_dicts_enabled = ext;
         bool passthrough = true;
         if (settings.boolean("english_passthrough", &passthrough))
             g_english_passthrough = passthrough;
@@ -2346,6 +2319,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     g_context_len = 0;
     g_context_prev = 0;
     g_context_last = 0;
+    g_context_word_len = 0;
     {
         const char* ctx = nullptr;
         uint32_t clen = 0;
@@ -2364,7 +2338,42 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                     if (used0 > 0 && is_han(c0)) {
                         g_context_prev = c0;
                         g_context_len = 2;
+                        const uint32_t wlen = clen - off2;
+                        if (wlen > 0 && wlen < sizeof(g_context_word)) {
+                            for (uint32_t i = 0; i < wlen; ++i)
+                                g_context_word[i] = ctx[off2 + i];
+                            g_context_word_len = wlen;
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    /* Read enabled professional dictionary packs from pime-dict-packs. */
+    g_active_pack_count = 0;
+    {
+        const WorkspaceKey k = full_key("pime-dict-packs", "active");
+        ArrayView active = ArrayView::of(frame.workspace.get(k.text));
+        if (active.valid) {
+            for (uint64_t i = 0;
+                 i < active.count && g_active_pack_count < kMaxActivePacks;
+                 ++i) {
+                Span item = active.at(i);
+                if (!item.valid() || item.major() != 3) continue;
+                const uint8_t* p = item.p;
+                uint8_t major = 0;
+                uint64_t n = 0;
+                if (read_head(&p, item.e, &major, &n) && n > 0 &&
+                    n < sizeof(g_active_packs[0]) &&
+                    n <= static_cast<uint64_t>(item.e - p)) {
+                    const uint32_t plen = static_cast<uint32_t>(n);
+                    for (uint32_t j = 0; j < plen; ++j)
+                        g_active_packs[g_active_pack_count][j] =
+                            static_cast<char>(p[j]);
+                    g_active_packs[g_active_pack_count][plen] = '\0';
+                    g_active_pack_lens[g_active_pack_count] = plen;
+                    ++g_active_pack_count;
                 }
             }
         }
@@ -2649,14 +2658,14 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 PIME_EXPORT void pime_shutdown(void) {
     g_dict_loaded = false;
     g_dict_len = 0;
-    if (g_full_asset.valid()) asset_close(g_full_asset);
-    g_full_asset = AssetHandle{};
-    g_full_loaded = false;
-    g_full_len = 0;
-    g_full_body = 0;
-    g_full_win_off = 0;
-    g_full_win_len = 0;
-    g_full_block_count = 0;
+    g_main_pdict.close();
+    g_main_pdict_loaded = false;
+    for (uint32_t i = 0; i < g_ext_dict_count; ++i) g_ext_dicts[i].dict.close();
+    g_ext_dict_count = 0;
+    g_ext_dicts_loaded = false;
+    g_word_lm.close();
+    g_word_lm_loaded = false;
+    g_page_cache.clear();
     g_exact_direct_count = 0;
     g_exact_text_count = 0;
     g_entry_count = 0;

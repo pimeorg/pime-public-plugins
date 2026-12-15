@@ -1,0 +1,9 @@
+name: full-dict-initials
+# 1.61M 全量 PDICT v1 简拼索引使生僻成语可直接按首字母打出（cmwl -> 魑魅魍魉）
+event: { type: text, text: cmwl }
+workspace:
+  plugin/pime-pinyin-parse/raw: cmwl
+  plugin/pime-pinyin-parse/syllables: [c, m, w, l]
+expect:
+  handled: true
+  candidates_include: [魑魅魍魉]

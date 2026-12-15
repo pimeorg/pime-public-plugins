@@ -1,0 +1,10 @@
+name: word-lm-sentence
+# 词级 Bigram 语言模型（PLM1）提升长句束搜索自然度（jintiantianqizhenhao -> 今天天气真好）
+event: { type: text, text: jintiantianqizhenhao }
+workspace:
+  plugin/pime-pinyin-parse/raw: jintiantianqizhenhao
+  plugin/pime-pinyin-parse/syllables: [jin, tian, tian, qi, zhen, hao]
+expect:
+  handled: true
+  first_candidate: { text: 今天天气真好 }
+  candidates_include: [今天天气真好]
