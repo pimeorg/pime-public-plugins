@@ -422,11 +422,23 @@ uint32_t read_raw(const Frame& frame, char* out, uint32_t cap) {
         WorkspaceKey key = full_key(kSources[i], kKeys[i]);
         const char* text = nullptr;
         uint32_t len = 0;
-        if (!span_text(frame.workspace_value(key.text), &text, &len)) continue;
-        if (len >= cap) len = cap - 1;
-        for (uint32_t k = 0; k < len; ++k) out[k] = text[k];
-        out[len] = '\0';
-        return len;
+        const bool has = span_text(frame.workspace_value(key.text), &text, &len);
+        const char* locked_raw = nullptr;
+        uint32_t locked_len = 0;
+        if (i == 0) {
+            WorkspaceKey lkey = full_key("pime-pinyin-parse", "locked_raw");
+            span_text(frame.workspace_value(lkey.text), &locked_raw, &locked_len);
+        }
+        if (!has && locked_len == 0) continue;
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < locked_len && n + 1 < cap; ++k)
+            out[n++] = locked_raw[k];
+        if (has) {
+            for (uint32_t k = 0; k < len && n + 1 < cap; ++k)
+                out[n++] = text[k];
+        }
+        out[n] = '\0';
+        return n;
     }
     return 0;
 }

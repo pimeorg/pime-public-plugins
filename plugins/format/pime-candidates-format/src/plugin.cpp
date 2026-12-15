@@ -109,6 +109,14 @@ bool candidate_text(ArrayView candidates, uint64_t index, const char** text,
     return candidate_field(candidates, index, "text", text, len);
 }
 
+uint64_t candidate_consumed(ArrayView candidates, uint64_t index) {
+    if (!candidates.valid || index >= candidates.count) return 0;
+    MapView item = MapView::of(candidates.at(index));
+    uint64_t value = 0;
+    if (item.valid && item.uint("consumed", &value)) return value;
+    return 0;
+}
+
 uint32_t read_page(const Frame& frame) {
     MapView state = MapView::of(frame.root.get("state"));
     uint64_t value = 0;
@@ -119,13 +127,14 @@ uint32_t read_page(const Frame& frame) {
 
 struct Reply {
     bool handled = false;
-    uint8_t command = 0; /* 0 none, 1 show, 2 hide, 3 commit */
+    uint8_t command = 0; /* 0 none, 1 show, 2 hide, 3 commit, 4 clear, 5 partial */
     ArrayView candidates{};
     uint32_t page = 0;
     /* Page size for this call (context override wins over the setting). */
     uint32_t page_size = 0;
     const char* committed = nullptr;
     uint32_t committed_len = 0;
+    uint32_t partial_consumed = 0;
 };
 
 void write_items(Writer& w, const Reply& reply) {
@@ -181,7 +190,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     }
 
     w.key("workspace");
-    if (reply.committed) {
+    if (reply.committed && reply.command != 5) {
         w.map(1);
         w.key("committed");
         w.text(reply.committed, reply.committed_len);
@@ -199,6 +208,15 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.array(2);
         cmd_set_composition(w, "", 0, 0);
         cmd_hide_candidates(w);
+    } else if (reply.command == 5) {
+        w.array(1);
+        w.map(3);
+        w.key("type");
+        w.text("partial_select");
+        w.key("text");
+        w.text(reply.committed, reply.committed_len);
+        w.key("consumed");
+        w.u64(reply.partial_consumed);
     } else {
         w.array(1);
         if (reply.command == 1) {
@@ -271,6 +289,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool is_key = same(type, type_len, "key");
     const bool is_text = same(type, type_len, "text");
     const bool is_candidate = same(type, type_len, "candidate");
+    const bool is_partial_select = same(type, type_len, "partial_select");
 
     /* `reset` cancels the composition: drop the paging state and close the
      * candidate bar. */
@@ -305,7 +324,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     const char* raw = nullptr;
     uint32_t raw_len = 0;
-    const bool has_composition = raw_text(frame, &raw, &raw_len) && raw_len > 0;
+    const bool has_raw = raw_text(frame, &raw, &raw_len) && raw_len > 0;
+    const char* locked = nullptr;
+    uint32_t locked_len = 0;
+    span_text(frame.workspace_value("plugin/pime-pinyin-parse/locked"), &locked,
+              &locked_len);
+    const bool has_composition = has_raw || locked_len > 0;
     const bool v_mode =
         has_composition && (raw[0] == 'v' || raw[0] == 'V');
     uint64_t keycode = 0;
@@ -336,7 +360,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     const bool is_arrow = same(action, action_len, "left") ||
                           same(action, action_len, "right");
-    if ((is_key && !paging && !is_arrow) || is_text) reply.page = 0;
+    if ((is_key && !paging && !is_arrow) || is_text || is_partial_select)
+        reply.page = 0;
 
     bool commit = false;
     bool raw_fallback = false;
@@ -376,13 +401,32 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         commit = index < total;
     }
 
+    char combined[512];
     const char* text = nullptr;
     uint32_t text_len = 0;
     if (commit && candidate_text(candidates, index, &text, &text_len)) {
+        const uint64_t consumed = candidate_consumed(candidates, index);
+        if (consumed > 0 && has_raw && consumed < raw_len) {
+            reply.handled = true;
+            reply.command = 5;
+            reply.committed = text;
+            reply.committed_len = text_len;
+            reply.partial_consumed = static_cast<uint32_t>(consumed);
+            reply.page = 0;
+            return respond(out, cap, out_len, reply);
+        }
         reply.handled = true;
         reply.command = 3;
-        reply.committed = text;
-        reply.committed_len = text_len;
+        if (locked_len > 0 && locked_len + text_len <= sizeof(combined)) {
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < locked_len; ++i) combined[n++] = locked[i];
+            for (uint32_t i = 0; i < text_len; ++i) combined[n++] = text[i];
+            reply.committed = combined;
+            reply.committed_len = n;
+        } else {
+            reply.committed = text;
+            reply.committed_len = text_len;
+        }
         reply.page = 0;
         return respond(out, cap, out_len, reply);
     }
@@ -392,8 +436,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (raw_fallback && g_commit_raw && has_composition) {
         reply.handled = true;
         reply.command = 3;
-        reply.committed = raw;
-        reply.committed_len = raw_len;
+        if (locked_len > 0 && locked_len + raw_len <= sizeof(combined)) {
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < locked_len; ++i) combined[n++] = locked[i];
+            if (has_raw) {
+                for (uint32_t i = 0; i < raw_len; ++i) combined[n++] = raw[i];
+            }
+            reply.committed = combined;
+            reply.committed_len = n;
+        } else {
+            reply.committed = has_raw ? raw : locked;
+            reply.committed_len = has_raw ? raw_len : locked_len;
+        }
         reply.page = 0;
         return respond(out, cap, out_len, reply);
     }

@@ -1228,11 +1228,73 @@ pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
     return respond_url(out, cap, out_len, url, len, true, false, false, false,
                        false);
 }
+constexpr uint32_t kMaxLockedText = 192;
+constexpr uint32_t kMaxLockedRaw = kMaxBuffer;
+constexpr uint32_t kMaxLockedSegs = 16;
+
+struct LockedPrefix {
+    char text[kMaxLockedText];
+    uint32_t text_len = 0;
+    char raw[kMaxLockedRaw];
+    uint32_t raw_len = 0;
+    uint16_t tlen[kMaxLockedSegs];
+    uint16_t rlen[kMaxLockedSegs];
+    uint32_t count = 0;
+};
+
+void load_locked(const Frame& frame, LockedPrefix* lp) {
+    lp->text_len = 0;
+    lp->raw_len = 0;
+    lp->count = 0;
+    MapView state = MapView::of(frame.root.get("state"));
+    if (!state.valid) return;
+    const char* t = nullptr;
+    uint32_t tl = 0;
+    const char* r = nullptr;
+    uint32_t rl = 0;
+    if (!state.text("locked", &t, &tl) || tl == 0 || tl > kMaxLockedText) return;
+    if (!state.text("locked_raw", &r, &rl) || rl > kMaxLockedRaw) return;
+    ArrayView ta = ArrayView::of(state.get("locked_tlen"));
+    ArrayView ra = ArrayView::of(state.get("locked_rlen"));
+    if (!ta.valid || !ra.valid || ta.count == 0 || ta.count != ra.count ||
+        ta.count > kMaxLockedSegs)
+        return;
+    for (uint32_t i = 0; i < tl; ++i) lp->text[i] = t[i];
+    lp->text_len = tl;
+    for (uint32_t i = 0; i < rl; ++i) lp->raw[i] = r[i];
+    lp->raw_len = rl;
+    auto tc = ta.cursor();
+    auto rc = ra.cursor();
+    uint32_t tsum = 0;
+    uint32_t rsum = 0;
+    for (uint64_t i = 0; i < ta.count; ++i) {
+        uint64_t tv = 0, rv = 0;
+        Span ts, rs;
+        if (!tc.next(&ts) || !rc.next(&rs) || !span_uint(ts, &tv) || !span_uint(rs, &rv)) {
+            lp->text_len = 0;
+            lp->raw_len = 0;
+            lp->count = 0;
+            return;
+        }
+        lp->tlen[i] = static_cast<uint16_t>(tv);
+        lp->rlen[i] = static_cast<uint16_t>(rv);
+        tsum += lp->tlen[i];
+        rsum += lp->rlen[i];
+    }
+    if (tsum != lp->text_len || rsum != lp->raw_len) {
+        lp->text_len = 0;
+        lp->raw_len = 0;
+        lp->count = 0;
+        return;
+    }
+    lp->count = static_cast<uint32_t>(ta.count);
+}
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, uint32_t cursor,
                     const char* original, uint32_t original_len,
                     const Correction* correction, bool handled,
-                    bool commit_phase) {
+                    bool commit_phase, const LockedPrefix* lp = nullptr) {
     Segment segments[kMaxSegments];
     bool complete = false;
     char lower_buf[kMaxBuffer];
@@ -1255,10 +1317,11 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         segments[0].type = 0;
     }
 
+    const bool has_locked = lp && lp->count > 0 && lp->text_len > 0;
     Writer w(out, cap);
     w.map(4);
     w.key("state");
-    w.map(2);
+    w.map((!commit_phase && has_locked) ? 6 : 2);
     w.key("buf");
     /* State keeps exactly what was typed, not the corrected spelling, so the
      * next key is appended to the original and backspace stays predictable.
@@ -1267,9 +1330,21 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.text(original, commit_phase ? 0 : original_len);
     w.key("cur");
     w.u64(commit_phase ? 0 : cursor);
+    if (!commit_phase && has_locked) {
+        w.key("locked");
+        w.text(lp->text, lp->text_len);
+        w.key("locked_raw");
+        w.text(lp->raw, lp->raw_len);
+        w.key("locked_tlen");
+        w.array(lp->count);
+        for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->tlen[i]);
+        w.key("locked_rlen");
+        w.array(lp->count);
+        for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->rlen[i]);
+    }
 
     w.key("workspace");
-    w.map(10);
+    w.map(has_locked ? 12 : 10);
     w.key("raw");
     w.text(buffer, len);
     w.key("input");
@@ -1346,6 +1421,12 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                               segments[0].type == 0;
     w.key("abbreviation");
     w.boolean(abbreviation);
+    if (has_locked) {
+        w.key("locked");
+        w.text(lp->text, lp->text_len);
+        w.key("locked_raw");
+        w.text(lp->raw, lp->raw_len);
+    }
 
     w.key("handled");
     w.boolean(handled);
@@ -1353,23 +1434,39 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("commands");
     if (commit_phase) {
         w.array(0);
-    } else if (len > 0) {
+    } else if (len > 0 || has_locked) {
+        char comp[kMaxLockedText + kMaxBuffer];
+        uint32_t comp_len = 0;
+        const uint32_t lock_bytes = has_locked ? lp->text_len : 0;
+        for (uint32_t i = 0; i < lock_bytes; ++i) comp[comp_len++] = lp->text[i];
+        for (uint32_t i = 0; i < len; ++i) comp[comp_len++] = buffer[i];
+        const uint32_t total_segs =
+            (lock_bytes > 0 ? 1u : 0u) + (len > 0 ? segment_count : 0u);
         w.array(1);
         w.map(4);
         w.key("type");
         w.text("set_composition");
         w.key("text");
-        w.text(buffer, len);
+        w.text(comp, comp_len);
         w.key("cursor");
-        w.u64(cursor);
+        w.u64(lock_bytes + cursor);
         w.key("segments");
-        w.array(segment_count);
-        for (uint32_t i = 0; i < segment_count; ++i) {
+        w.array(total_segs);
+        if (lock_bytes > 0) {
             w.map(3);
             w.key("start");
-            w.u64(segments[i].start);
+            w.u64(0);
             w.key("end");
-            w.u64(segments[i].end);
+            w.u64(lock_bytes);
+            w.key("type");
+            w.u64(1);
+        }
+        for (uint32_t i = 0; i < segment_count && len > 0; ++i) {
+            w.map(3);
+            w.key("start");
+            w.u64(lock_bytes + segments[i].start);
+            w.key("end");
+            w.u64(lock_bytes + segments[i].end);
             w.key("type");
             w.u64(segments[i].type);
         }
@@ -1421,6 +1518,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     char buffer[kMaxBuffer];
     uint32_t len = load_buffer(frame, buffer);
     uint32_t cursor = load_cursor(frame, len);
+    LockedPrefix lp;
+    load_locked(frame, &lp);
     bool handled = false;
 
     const char* type = nullptr;
@@ -1430,12 +1529,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool is_text = has_type && text_is(type, type_len, "text");
     const bool is_candidate =
         has_type && text_is(type, type_len, "candidate");
+    const bool is_partial_select =
+        has_type && text_is(type, type_len, "partial_select");
 
     /* `reset` cancels the composition: drop the buffer and tell the host to
      * finish the preedit and close the candidate bar. */
     if (has_type && text_is(type, type_len, "reset"))
         return respond(out, cap, out_len, buffer, 0, 0, buffer, 0, nullptr,
-                       true, false);
+                       true, false, nullptr);
 
     const char* action = nullptr;
     uint32_t action_len = 0;
@@ -1447,7 +1548,32 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
               &shuangpin_consumed);
 
     bool commit_phase = false;
-    if (is_candidate) {
+    if (is_partial_select) {
+        const char* sel_text = nullptr;
+        uint32_t sel_len = 0;
+        uint64_t sel_consumed = 0;
+        if (frame.event.text("text", &sel_text, &sel_len) && sel_len > 0 &&
+            frame.event.uint("consumed", &sel_consumed) && sel_consumed > 0) {
+            uint32_t take = sel_consumed > len ? len : static_cast<uint32_t>(sel_consumed);
+            if (take < len && buffer[take] == '\'') ++take;
+            if (lp.count < kMaxLockedSegs &&
+                lp.text_len + sel_len <= kMaxLockedText &&
+                lp.raw_len + take <= kMaxLockedRaw) {
+                for (uint32_t i = 0; i < sel_len; ++i)
+                    lp.text[lp.text_len++] = sel_text[i];
+                for (uint32_t i = 0; i < take; ++i)
+                    lp.raw[lp.raw_len++] = buffer[i];
+                lp.tlen[lp.count] = static_cast<uint16_t>(sel_len);
+                lp.rlen[lp.count] = static_cast<uint16_t>(take);
+                ++lp.count;
+                for (uint32_t i = take; i < len; ++i)
+                    buffer[i - take] = buffer[i];
+                len -= take;
+                cursor = len;
+                handled = true;
+            }
+        }
+    } else if (is_candidate) {
         commit_phase = true;
     } else if (is_key || is_text) {
         /* Explicit URL prefixes ("www.", "ftp.", ...) or scheme names followed
@@ -1470,7 +1596,24 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         }
         if (text_is(action, action_len, "backspace")) {
-            if (erase_at(buffer, &len, &cursor, true)) handled = true;
+            if (cursor > 0 && erase_at(buffer, &len, &cursor, true)) {
+                handled = true;
+            } else if (lp.count > 0) {
+                --lp.count;
+                const uint32_t tl = lp.tlen[lp.count];
+                const uint32_t rl = lp.rlen[lp.count];
+                lp.text_len -= tl;
+                lp.raw_len -= rl;
+                const uint32_t keep =
+                    rl + len <= kMaxBuffer ? len : (kMaxBuffer > rl ? kMaxBuffer - rl : 0);
+                for (uint32_t i = keep; i > 0; --i)
+                    buffer[i - 1 + rl] = buffer[i - 1];
+                for (uint32_t i = 0; i < rl && i < kMaxBuffer; ++i)
+                    buffer[i] = lp.raw[lp.raw_len + i];
+                len = rl + keep;
+                cursor = rl;
+                handled = true;
+            }
         } else if (text_is(action, action_len, "delete")) {
             if (len > 0) {
                 erase_at(buffer, &len, &cursor, false);
@@ -1499,6 +1642,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         } else if (text_is(action, action_len, "escape")) {
             len = 0;
             cursor = 0;
+            lp.count = 0;
+            lp.text_len = 0;
+            lp.raw_len = 0;
             handled = true;
         } else if (text_is(action, action_len, "space") ||
                    text_is(action, action_len, "enter")) {
@@ -1584,7 +1730,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     (void)display_len;
     return respond(out, cap, out_len, buffer, len, cursor, buffer, len,
                    correction.valid ? &correction : nullptr, handled,
-                   commit_phase);
+                   commit_phase, &lp);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,

@@ -374,6 +374,7 @@ struct Candidate {
     uint32_t score;
     const char* source;
     uint8_t words;
+    uint16_t consumed;
 };
 
 /* Merge-sort scratch for the context-LM re-rank (kept off the wasm stack). */
@@ -2059,30 +2060,18 @@ void best_only(Built* out) {
  * "你好", "重钩" behind "中国") and a close literal win still offers the top
  * corrected whole word on the first page ("你好" behind "你很好喔"). */
 void merge_fallback_candidates(Built* primary, const Built& secondary,
-                               bool primary_is_corrected, uint32_t max_out) {
+                               bool primary_is_corrected, bool is_soft_corr,
+                               uint32_t max_out) {
     if (primary->count == 0 || secondary.count == 0) return;
-    uint32_t sec_idx[2] = {};
-    uint32_t sec_pick = 0;
-    for (uint32_t i = 0; i < secondary.count && sec_pick < 2; ++i) {
-        const Candidate& c = secondary.list[i];
-        if (is_raw_or_mixed_source(c.source)) continue;
-        /* When literal won, only rescue single-word corrected entries so
-         * multi-word guesses never clutter a valid sentence. */
-        if (!primary_is_corrected && (c.words != 1 || sec_pick >= 1)) continue;
-        if (primary_is_corrected && sec_pick >= 1 && c.words > 1) continue;
-        sec_idx[sec_pick++] = i;
-    }
-    if (sec_pick == 0) return;
 
     const uint32_t cap = max_out < kMaxCandidates ? max_out : kMaxCandidates;
-    uint32_t head = primary->count >= 2 ? 2 : primary->count;
-    /* If primary#1 outranks primary#2 by a wide margin (> 6000), place the
-     * fallback at slot #2 right behind the clear winner ("1.中国 2.重钩",
-     * "1.你好 2.你好哦") instead of behind a weak homophone. */
-    if (primary_is_corrected && head == 2 &&
-        primary->list[0].score > primary->list[1].score + 6000) {
-        head = 1;
+    /* Preserve any raw/mixed passthrough slot from literal at the very end. */
+    const Candidate* tail_raw = nullptr;
+    if (primary_is_corrected && secondary.count > 0 &&
+        is_raw_or_mixed_source(secondary.list[secondary.count - 1].source)) {
+        tail_raw = &secondary.list[secondary.count - 1];
     }
+    const uint32_t body_cap = (tail_raw && cap > 1) ? cap - 1 : cap;
 
     uint32_t out_n = 0;
     auto push_unique = [&](const Candidate& item, uint32_t max_score) {
@@ -2099,6 +2088,55 @@ void merge_fallback_candidates(Built* primary, const Built& secondary,
         ++out_n;
     };
 
+    /* Soft correction on an already-segmentable literal input (e.g. "anguo" ->
+     * "naguo"): surface only the top 1-2 single-word corrected entries, then
+     * keep the ENTIRE literal candidate list intact so valid composed words
+     * ("按过", "按了") are never deleted by corrected noise. */
+    if (primary_is_corrected && is_soft_corr) {
+        uint32_t head = 0;
+        for (uint32_t i = 0; i < primary->count && head < 2; ++i) {
+            if (primary->list[i].words != 1) continue;
+            if (head == 1 &&
+                primary->list[0].score > primary->list[i].score + 6000)
+                break;
+            push_unique(primary->list[i], 0xFFFFFFFFu);
+            ++head;
+        }
+        uint32_t anchor =
+            out_n > 0 && g_lm_scratch[out_n - 1].score > 2
+                ? g_lm_scratch[out_n - 1].score - 1
+                : 1;
+        for (uint32_t i = 0; i < secondary.count && out_n < body_cap; ++i) {
+            const Candidate& c = secondary.list[i];
+            if (is_raw_or_mixed_source(c.source)) continue;
+            push_unique(c, anchor);
+            if (anchor > 2) --anchor;
+        }
+        if (tail_raw && out_n < cap) push_unique(*tail_raw, 1);
+        for (uint32_t i = 0; i < out_n; ++i) primary->list[i] = g_lm_scratch[i];
+        primary->count = out_n;
+        return;
+    }
+
+    uint32_t sec_idx[2] = {};
+    uint32_t sec_pick = 0;
+    for (uint32_t i = 0; i < secondary.count && sec_pick < 2; ++i) {
+        const Candidate& c = secondary.list[i];
+        if (is_raw_or_mixed_source(c.source)) continue;
+        /* When literal won, only rescue single-word corrected entries so
+         * multi-word guesses never clutter a valid sentence. */
+        if (!primary_is_corrected && (c.words != 1 || sec_pick >= 1)) continue;
+        if (primary_is_corrected && sec_pick >= 1 && c.words > 1) continue;
+        sec_idx[sec_pick++] = i;
+    }
+    if (sec_pick == 0) return;
+
+    uint32_t head = primary->count >= 2 ? 2 : primary->count;
+    if (primary_is_corrected && head == 2 &&
+        primary->list[0].score > primary->list[1].score + 6000) {
+        head = 1;
+    }
+
     for (uint32_t i = 0; i < head; ++i)
         push_unique(primary->list[i], 0xFFFFFFFFu);
 
@@ -2111,20 +2149,206 @@ void merge_fallback_candidates(Built* primary, const Built& secondary,
         if (anchor > 2) --anchor;
     }
 
-    /* Preserve any raw/mixed passthrough slot from literal at the very end. */
-    const Candidate* tail_raw = nullptr;
-    if (primary_is_corrected && secondary.count > 0 &&
-        is_raw_or_mixed_source(secondary.list[secondary.count - 1].source)) {
-        tail_raw = &secondary.list[secondary.count - 1];
-    }
-    const uint32_t body_cap = (tail_raw && cap > 1) ? cap - 1 : cap;
     for (uint32_t i = head; i < primary->count && out_n < body_cap; ++i)
         push_unique(primary->list[i], 0xFFFFFFFFu);
+    /* If hard correction won, still preserve remaining literal candidates
+     * behind the corrected list so the user can always reach them. */
+    if (primary_is_corrected) {
+        uint32_t tail_anchor =
+            out_n > 0 && g_lm_scratch[out_n - 1].score > 2
+                ? g_lm_scratch[out_n - 1].score - 1
+                : 1;
+        for (uint32_t i = 0; i < secondary.count && out_n < body_cap; ++i) {
+            const Candidate& c = secondary.list[i];
+            if (is_raw_or_mixed_source(c.source)) continue;
+            push_unique(c, tail_anchor);
+            if (tail_anchor > 2) --tail_anchor;
+        }
+    }
     if (tail_raw && out_n < cap)
         push_unique(*tail_raw, 1);
 
     for (uint32_t i = 0; i < out_n; ++i) primary->list[i] = g_lm_scratch[i];
     primary->count = out_n;
+}
+
+/* Appends shorter-prefix whole-word and first-syllable single-character
+ * candidates (`consumed < raw_len`) after full-length candidates so any
+ * unseen word/phrase can be composed via partial selection without backspacing. */
+void append_prefix_candidates(Built* primary, const Frame& frame,
+                              const char* raw, uint32_t raw_len,
+                              uint32_t max_out) {
+    const uint32_t cap = max_out < kMaxCandidates ? max_out : kMaxCandidates;
+    if (raw_len == 0 || primary->count >= cap) return;
+
+    WorkspaceKey skey = full_key(kParseId, "syllables");
+    ArrayView sarr = ArrayView::of(frame.workspace_value(skey.text));
+    if (!sarr.valid || sarr.count < 2) return;
+
+    constexpr uint32_t kMaxSyls = 16;
+    const char* syl_ptr[kMaxSyls];
+    uint32_t syl_len[kMaxSyls];
+    uint32_t end_byte[kMaxSyls];
+    uint32_t k = 0;
+    uint32_t raw_pos = 0;
+    auto cur = sarr.cursor();
+    for (uint64_t i = 0; i < sarr.count && k < kMaxSyls; ++i) {
+        const char* st = nullptr;
+        uint32_t sl = 0;
+        Span ss;
+        if (!cur.next(&ss) || !span_text(ss, &st, &sl) || sl == 0) return;
+        while (raw_pos < raw_len && raw[raw_pos] == '\'') ++raw_pos;
+        if (raw_pos + sl > raw_len) return;
+        syl_ptr[k] = st;
+        syl_len[k] = sl;
+        raw_pos += sl;
+        end_byte[k] = raw_pos;
+        ++k;
+    }
+    if (k < 2) return;
+
+    /* Temporarily hold any trailing raw/mixed candidate so it stays at the end. */
+    bool has_tail_raw = false;
+    Candidate tail_raw{};
+    if (primary->count > 0 &&
+        is_raw_or_mixed_source(primary->list[primary->count - 1].source)) {
+        tail_raw = primary->list[--primary->count];
+        has_tail_raw = true;
+    }
+    const uint32_t body_cap = (has_tail_raw && cap > 1) ? cap - 1 : cap;
+
+    uint32_t min_full = 500000;
+    for (uint32_t i = 0; i < primary->count; ++i) {
+        if (primary->list[i].score > 0 && primary->list[i].score < min_full)
+            min_full = primary->list[i].score;
+    }
+    uint32_t next_score = min_full > 10 ? min_full - 10 : 1;
+
+    struct PrefixHit {
+        char text[kPathBytes];
+        uint32_t len;
+        uint32_t score;
+    };
+    static PrefixHit hits[64];
+
+    for (uint32_t m = k - 1; m >= 1 && primary->count < body_cap; --m) {
+        const uint32_t prefix_bytes = end_byte[m - 1];
+        if (prefix_bytes == 0 || prefix_bytes >= raw_len) continue;
+
+        char key[kMaxInputBytes + kMaxSyls];
+        uint32_t key_len = 0;
+        bool ok_key = true;
+        for (uint32_t s = 0; s < m; ++s) {
+            if (s > 0) {
+                if (key_len + 1 >= sizeof(key)) { ok_key = false; break; }
+                key[key_len++] = ' ';
+            }
+            if (key_len + syl_len[s] >= sizeof(key)) { ok_key = false; break; }
+            for (uint32_t c = 0; c < syl_len[s]; ++c)
+                key[key_len++] = lower_ascii(syl_ptr[s][c]);
+        }
+        if (!ok_key || key_len == 0) continue;
+
+        const uint32_t per_len_cap = m == 1 ? 64u : 8u;
+        uint32_t hit_n = 0;
+
+        auto consider = [&](const char* t, uint32_t tl, uint32_t sc) {
+            if (tl == 0 || tl >= kPathBytes) return;
+            for (uint32_t j = 0; j < primary->count; ++j) {
+                if (primary->list[j].len == tl &&
+                    Frame::equal(primary->list[j].text, tl, t, tl))
+                    return;
+            }
+            for (uint32_t j = 0; j < hit_n; ++j) {
+                if (hits[j].len == tl && Frame::equal(hits[j].text, tl, t, tl)) {
+                    if (sc > hits[j].score) hits[j].score = sc;
+                    return;
+                }
+            }
+            if (hit_n < per_len_cap) {
+                uint32_t at = hit_n++;
+                for (uint32_t c = 0; c < tl; ++c) hits[at].text[c] = t[c];
+                hits[at].len = tl;
+                hits[at].score = sc;
+                while (at > 0 && hits[at].score > hits[at - 1].score) {
+                    PrefixHit tmp = hits[at];
+                    hits[at] = hits[at - 1];
+                    hits[at - 1] = tmp;
+                    --at;
+                }
+            } else if (sc > hits[hit_n - 1].score) {
+                uint32_t at = hit_n - 1;
+                for (uint32_t c = 0; c < tl; ++c) hits[at].text[c] = t[c];
+                hits[at].len = tl;
+                hits[at].score = sc;
+                while (at > 0 && hits[at].score > hits[at - 1].score) {
+                    PrefixHit tmp = hits[at];
+                    hits[at] = hits[at - 1];
+                    hits[at - 1] = tmp;
+                    --at;
+                }
+            }
+        };
+
+        /* 1. In-memory base dictionary (always covers single chars + common words). */
+        const uint8_t bucket = bucket_of(key[0]);
+        for (uint32_t i = g_bucket_begin[bucket]; i < g_bucket_begin[bucket + 1];
+             ++i) {
+            const Entry& e = g_entries[i];
+            if (e.syllables != m || e.key_len != key_len) continue;
+            if (!Frame::equal(e.key, key_len, key, key_len)) continue;
+            if (is_delta_suppressed(e.key, e.key_len, e.text, e.text_len))
+                continue;
+            consider(e.text, e.text_len, e.score);
+        }
+
+        /* 2. Paged main PDICT. */
+        if (g_main_pdict.valid()) {
+            g_main_pdict.lookup_exact(
+                g_page_cache, key, key_len,
+                [&](const char* ek, uint32_t ek_len, const char* et,
+                    uint32_t et_len, int32_t freq) {
+                    if (freq <= 0) return;
+                    if (is_delta_suppressed(ek, ek_len, et, et_len)) return;
+                    consider(et, et_len, log2_score(static_cast<uint32_t>(freq)));
+                });
+        }
+
+        /* 3. Active external/pack/delta PDICT overlays. */
+        if (g_external_dicts_enabled) {
+            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+                const ExtDictSlot& slot = g_ext_dicts[d];
+                if (!is_ext_active(slot)) continue;
+                slot.dict.lookup_exact(
+                    g_page_cache, key, key_len,
+                    [&](const char* ek, uint32_t ek_len, const char* et,
+                        uint32_t et_len, int32_t freq) {
+                        if (freq <= 0) return;
+                        if (!slot.dict.is_delta() &&
+                            is_delta_suppressed(ek, ek_len, et, et_len))
+                            return;
+                        consider(et, et_len,
+                                 log2_score(static_cast<uint32_t>(freq)));
+                    });
+            }
+        }
+
+        for (uint32_t i = 0; i < hit_n && primary->count < body_cap; ++i) {
+            Candidate& cand = primary->list[primary->count++];
+            for (uint32_t c = 0; c < hits[i].len; ++c)
+                cand.text[c] = hits[i].text[c];
+            cand.len = hits[i].len;
+            cand.score = next_score;
+            cand.source = "prefix";
+            cand.words = 1;
+            cand.consumed = static_cast<uint16_t>(prefix_bytes);
+            if (next_score > 2) --next_score;
+        }
+    }
+
+    if (has_tail_raw && primary->count < cap) {
+        primary->list[primary->count++] = tail_raw;
+    }
 }
 
 /* Collects candidates from the current g_input beam. */
@@ -2154,6 +2378,7 @@ void build_candidates(Built* out, bool allow_raw) {
         candidate.score = static_cast<uint32_t>(score);
         candidate.source = path.words > 1 ? "compose" : "dict";
         candidate.words = path.words;
+        candidate.consumed = 0;
         out->count = at + 1;
         g_dedup[slot] = at + 1;
         g_dedup_gen[slot] = g_dedup_cur;
@@ -2178,6 +2403,7 @@ void build_candidates(Built* out, bool allow_raw) {
         candidate.score = static_cast<uint32_t>(score);
         candidate.source = "dict";
         candidate.words = 1;
+        candidate.consumed = 0;
         out->count = at + 1;
         g_dedup[slot] = at + 1;
         g_dedup_gen[slot] = g_dedup_cur;
@@ -2204,6 +2430,7 @@ void build_candidates(Built* out, bool allow_raw) {
             mixed.score = 1;
             mixed.source = "mixed";
             mixed.words = 1;
+            mixed.consumed = 0;
         }
     }
     if (offer_raw && g_tail_len == 0 && out->count < limit) {
@@ -2213,6 +2440,7 @@ void build_candidates(Built* out, bool allow_raw) {
         raw.score = 1;
         raw.source = "raw";
         raw.words = 1;
+        raw.consumed = 0;
     }
 }
 
@@ -2604,7 +2832,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Built& primary = use_corrected ? fixed : literal;
     const Built& secondary = use_corrected ? literal : fixed;
     if (fixed.count > 0 && literal.count > 0)
-        merge_fallback_candidates(&primary, secondary, use_corrected, wanted);
+        merge_fallback_candidates(&primary, secondary, use_corrected,
+                                  is_soft_corr, wanted);
+    if (literal_tail_len == 0)
+        append_prefix_candidates(&primary, frame, raw, raw_len, wanted);
 
     Writer w(out, cap);
     w.map(4);
@@ -2615,7 +2846,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     w.key("candidates");
     w.array(primary.count);
     for (uint32_t i = 0; i < primary.count; ++i) {
-        w.map(4);
+        w.map(primary.list[i].consumed > 0 ? 5 : 4);
         w.key("text");
         w.text(primary.list[i].text, primary.list[i].len);
         w.key("score");
@@ -2624,6 +2855,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         w.text(primary.list[i].source);
         w.key("words");
         w.u64(primary.list[i].words);
+        if (primary.list[i].consumed > 0) {
+            w.key("consumed");
+            w.u64(primary.list[i].consumed);
+        }
     }
     if (use_corrected && corrected_len > 0) {
         w.key("corrected_raw");

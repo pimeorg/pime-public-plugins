@@ -94,6 +94,7 @@ struct Candidate {
     uint32_t words;
     const char* comment;
     bool from_corrected;
+    uint32_t consumed;
 };
 
 struct LastPick {
@@ -139,6 +140,9 @@ uint32_t read_candidates(const Frame& frame, Candidate* out) {
         candidate.comment = nullptr;
         candidate.from_corrected =
             text_is(candidate.source, candidate.source_len, "corrected");
+        uint64_t consumed = 0;
+        item.uint("consumed", &consumed);
+        candidate.consumed = static_cast<uint32_t>(consumed);
         out[count++] = candidate;
     }
     return count;
@@ -397,6 +401,7 @@ void apply_profile(Candidate* list, uint32_t count) {
 
 void apply_base_boosts(Candidate* list, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
+        if (list[i].consumed) continue;
         const uint32_t chars = utf8_count(list[i].text, list[i].len);
         if (chars <= 2)
             list[i].score += g_short_boost;
@@ -409,13 +414,20 @@ void apply_base_boosts(Candidate* list, uint32_t count) {
  * dominated the keystroke once the candidate list reached the thousands. */
 Candidate g_sort_scratch[kMaxCandidates];
 
+bool candidate_better(const Candidate& a, const Candidate& b) {
+    const bool a_full = a.consumed == 0;
+    const bool b_full = b.consumed == 0;
+    if (a_full != b_full) return a_full;
+    return a.score > b.score;
+}
+
 void sort_candidates(Candidate* list, uint32_t count) {
     if (count < 2) return;
     if (count <= 24) { /* insertion sort wins on tiny lists */
         for (uint32_t i = 1; i < count; ++i) {
             const Candidate value = list[i];
             uint32_t j = i;
-            while (j > 0 && list[j - 1].score < value.score) {
+            while (j > 0 && candidate_better(value, list[j - 1])) {
                 list[j] = list[j - 1];
                 --j;
             }
@@ -434,7 +446,7 @@ void sort_candidates(Candidate* list, uint32_t count) {
             uint32_t a = lo, b = mid, out = lo;
             while (a < mid && b < hi)
                 dst[out++] =
-                    (src[b].score > src[a].score) ? src[b++] : src[a++];
+                    candidate_better(src[b], src[a]) ? src[b++] : src[a++];
             while (a < mid) dst[out++] = src[a++];
             while (b < hi) dst[out++] = src[b++];
         }
@@ -450,7 +462,8 @@ void sort_candidates(Candidate* list, uint32_t count) {
 void learn_selection(Candidate* list, uint32_t count, uint64_t index,
                      const char* raw, uint32_t raw_len, uint64_t now,
                      LastPick* pick) {
-    if (index >= count || list[index].len == 0 || list[index].len > kMaxKey)
+    if (index >= count || list[index].len == 0 || list[index].len > kMaxKey ||
+        list[index].consumed > 0)
         return;
     char key[kMaxKey];
     uint32_t key_len = 0;
@@ -1012,6 +1025,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         if (list[i].source) ++fields;
         if (list[i].words) ++fields;
         if (list[i].comment) ++fields;
+        if (list[i].consumed) ++fields;
         w.map(fields);
         w.key("text");
         w.text(list[i].text, list[i].len);
@@ -1028,6 +1042,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         if (list[i].comment) {
             w.key("comment");
             w.text(list[i].comment);
+        }
+        if (list[i].consumed) {
+            w.key("consumed");
+            w.u64(list[i].consumed);
         }
     }
     w.key("learned");

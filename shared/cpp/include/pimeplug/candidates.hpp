@@ -27,6 +27,7 @@ struct Candidate {
     uint32_t comment_len = 0;
     char label[16];
     uint32_t label_len = 0;
+    uint32_t consumed = 0;
 
     void set_text(const char* value, uint32_t len) {
         if (len > sizeof(text)) len = sizeof(text);
@@ -90,6 +91,9 @@ inline uint32_t read_candidates(const Frame& frame, const char* plugin_id,
         uint32_t label_len = 0;
         if (item.text("label", &label, &label_len) && label_len)
             c.set_label(label, label_len);
+        uint64_t consumed = 0;
+        if (item.uint("consumed", &consumed) && consumed <= 0xffffffffull)
+            c.consumed = static_cast<uint32_t>(consumed);
         ++count;
     }
     if (ok) *ok = true;
@@ -106,6 +110,7 @@ inline void write_candidates(Writer& w, const Candidate* list, uint32_t count) {
         if (c.source_len) ++fields;
         if (c.comment_len) ++fields;
         if (c.label_len) ++fields;
+        if (c.consumed) ++fields;
         w.map(fields);
         w.key("text");
         w.text(c.text, c.text_len);
@@ -122,6 +127,10 @@ inline void write_candidates(Writer& w, const Candidate* list, uint32_t count) {
         if (c.label_len) {
             w.key("label");
             w.text(c.label, c.label_len);
+        }
+        if (c.consumed) {
+            w.key("consumed");
+            w.u64(c.consumed);
         }
     }
 }

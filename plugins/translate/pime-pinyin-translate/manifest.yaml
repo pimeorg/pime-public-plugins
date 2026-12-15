@@ -1,6 +1,6 @@
 description: 全拼词典翻译：分页二进制词库与词级语言模型，产出候选与分数
 id: pime-pinyin-translate
-version: 1.9.0
+version: 1.10.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
