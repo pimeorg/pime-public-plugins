@@ -1,0 +1,29 @@
+name: typo-correction-dp-boundary-tail-and-soft
+steps:
+  - event: { type: text, text: nanguo }
+    expect:
+      workspace:
+        complete: true
+        syllables: [nan, guo]
+  - event: { type: reset }
+  - event: { type: text, text: beijign }
+    expect:
+      workspace:
+        corrected: beijing
+  - event: { type: reset }
+  - event: { type: text, text: mintgian }
+    expect:
+      workspace:
+        corrected: mingtian
+  - event: { type: reset }
+  - event: { type: text, text: nihap }
+    expect:
+      workspace:
+        corrected: nihao
+  - event: { type: reset }
+  - event: { type: text, text: zhonggou }
+    expect:
+      workspace:
+        complete: true
+        soft_corrections:
+          - { text: zhongguo }

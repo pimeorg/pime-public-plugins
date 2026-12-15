@@ -8,7 +8,7 @@ core: 1.0.0
 plugins:
 - id: pime-keymap-default
   version: 1.4.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:e04c4788853ec1ac131803776588772d7f635b27c7b70b9b7fb747c89333ed56
 - id: pime-punctuation-zh
   version: 2.3.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:20af7a07bf5210bf5a885f51fb7e2e36802b12132502b9c71e04decce6a9bfc6

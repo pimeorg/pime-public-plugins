@@ -1,0 +1,13 @@
+name: mixed-corrected-pinyin-outranks-english-prefix-completion
+event: { type: text, text: wishi }
+workspace:
+  plugin/pime-pinyin-parse/raw: wishi
+  plugin/pime-pinyin-parse/complete: false
+  plugin/pime-pinyin-translate/corrected_raw: woshi
+  plugin/pime-pinyin-rank/candidates:
+    - { text: 我是, score: 527000, source: corrected, comment: 纠错 }
+    - { text: 我试, score: 515000, source: corrected }
+expect:
+  handled: true
+  first_candidate: { text: 我是, source: corrected }
+  candidates_include: [wishi, wishing]

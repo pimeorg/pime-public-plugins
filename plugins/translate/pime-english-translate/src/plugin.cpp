@@ -367,6 +367,18 @@ bool pinyin_abbreviation(const Frame& frame) {
     return span_bool(frame.workspace_value(key.text), &value) && value;
 }
 
+/* True when pime-pinyin-translate resolved the raw input to a corrected Pinyin
+ * reading ("wishi" -> "woshi", "saun" -> "suan"). Prefix-only English matches
+ * ("wishing", "Saunders") must then stay behind the corrected Chinese list,
+ * whereas an exact English dictionary word ("linux", "hello", "goo") still
+ * keeps the English head. */
+bool has_pinyin_correction(const Frame& frame) {
+    WorkspaceKey key = full_key("pime-pinyin-translate", "corrected_raw");
+    const char* text = nullptr;
+    uint32_t len = 0;
+    return span_text(frame.workspace_value(key.text), &text, &len) && len > 0;
+}
+
 bool ascii_word(const char* text, uint32_t len) {
     for (uint32_t i = 0; i < len; ++i) {
         const char c = text[i];
@@ -531,18 +543,24 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         /* Only the raw duplicate: leave the Chinese view untouched so format
          * keeps its usual list and rank's index mapping stays valid. Nothing
          * was supplemented, so the event is not handled either. */
-        if (english_added || leading_upper) {
+        if (english_added || g_exact_hit || leading_upper) {
             const uint32_t chinese_count =
                 read_chinese(frame, upstream, kMaxUpstream);
+            const bool chinese_corrected =
+                (chinese_count > 0 && source_is(upstream[0], "corrected")) ||
+                has_pinyin_correction(frame);
             /* A pinyin abbreviation (`benj`, `key`, `wom`) always keeps the
-             * Chinese head. Otherwise English wins with a dictionary word or
-             * a completion people type; a lone rare proper noun does not
-             * (`tij` -> Tijuana stays behind the Chinese list). */
+             * Chinese head, and a corrected pinyin typo (`wishi` -> 我是,
+             * `saun` -> 算) is not displaced by mere prefix completions
+             * (`wishing`, `Saunders`). Otherwise English wins with an exact
+             * dictionary word or a completion people type; a lone rare proper
+             * noun does not (`tij` -> Tijuana stays behind the Chinese list). */
             const bool strong =
                 leading_upper ||
                 (!pinyin_abbreviation(frame) &&
                  (g_exact_hit ||
-                  g_best_completion_freq >= kMixedMinWordFrequency));
+                  (!chinese_corrected &&
+                   g_best_completion_freq >= kMixedMinWordFrequency)));
             const uint32_t head = strong ? kMixedEnglishHead : 0;
             merged_count = merge_english(upstream, chinese_count, g_candidates,
                                          english_count, head, merged);

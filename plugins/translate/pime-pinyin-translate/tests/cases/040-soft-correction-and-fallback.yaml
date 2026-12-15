@@ -1,0 +1,12 @@
+name: soft-correction-wins-while-preserving-literal-fallback
+event: { type: text, text: zhonggou }
+workspace:
+  plugin/pime-pinyin-parse/raw: zhonggou
+  plugin/pime-pinyin-parse/soft_corrections:
+    - { text: zhongguo, cost: 2000 }
+expect:
+  handled: true
+  first_candidate: { text: 中国, source: corrected }
+  candidates_include: [重钩]
+  workspace:
+    corrected_raw: zhongguo

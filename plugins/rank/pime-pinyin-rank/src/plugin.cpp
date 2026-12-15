@@ -93,6 +93,7 @@ struct Candidate {
     uint32_t source_len;
     uint32_t words;
     const char* comment;
+    bool from_corrected;
 };
 
 struct LastPick {
@@ -136,6 +137,8 @@ uint32_t read_candidates(const Frame& frame, Candidate* out) {
         candidate.score = static_cast<uint32_t>(score);
         candidate.base_score = candidate.score;
         candidate.comment = nullptr;
+        candidate.from_corrected =
+            text_is(candidate.source, candidate.source_len, "corrected");
         out[count++] = candidate;
     }
     return count;
@@ -150,6 +153,17 @@ uint32_t read_raw(const Frame& frame, char* out, uint32_t cap) {
         if (!span_text(frame.workspace_value(input.text), &text, &len))
             return 0;
     }
+    if (len > cap) len = cap;
+    for (uint32_t i = 0; i < len; ++i) out[i] = text[i];
+    return len;
+}
+
+uint32_t read_corrected_raw(const Frame& frame, char* out, uint32_t cap) {
+    WorkspaceKey key = full_key("pime-pinyin-translate", "corrected_raw");
+    const char* text = nullptr;
+    uint32_t len = 0;
+    if (!span_text(frame.workspace_value(key.text), &text, &len) || len == 0)
+        return 0;
     if (len > cap) len = cap;
     for (uint32_t i = 0; i < len; ++i) out[i] = text[i];
     return len;
@@ -285,8 +299,20 @@ uint32_t make_pair_key(const char* prefix, const char* raw, uint32_t raw_len,
  * single stray last pick cannot outweigh a word the user picks repeatedly.
  * A thin history (this pick == max) still gets the full boost, preserving
  * "last pick wins next time". */
+bool has_exact_pick(const char* raw, uint32_t raw_len) {
+    if (raw_len == 0) return false;
+    char key[kMaxKey];
+    uint32_t key_len = 0;
+    make_key("pick/", raw, raw_len, key, &key_len);
+    char val[kMaxKey];
+    uint32_t val_len = 0;
+    bool found = false;
+    return store_get(key, key_len, val, sizeof(val), &val_len, &found) && found;
+}
+
 void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
-                    uint32_t count, uint32_t max_usr_count) {
+                    uint32_t count, uint32_t max_usr_count,
+                    bool only_corrected = false) {
     if (raw_len == 0) return;
     char prefix[kMaxKey];
     uint32_t prefix_len = 0;
@@ -321,6 +347,7 @@ void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
             boost = g_learn_boost / 2;
         }
         for (uint32_t i = 0; i < count; ++i) {
+            if (only_corrected && !list[i].from_corrected) continue;
             if (list[i].len != value_len) continue;
             if (!Frame::equal(list[i].text, list[i].len, value, value_len))
                 continue;
@@ -679,7 +706,8 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
  * reading ("ling") is not recalled while typing its prefix ("lin"). */
 uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                           uint32_t* count, uint32_t max,
-                          uint32_t* out_max_count) {
+                          uint32_t* out_max_count, bool for_corrected,
+                          uint32_t* io_injected) {
     if (out_max_count) *out_max_count = 0;
     if (raw_len == 0) return 0;
     char prefix[kMaxKey];
@@ -691,7 +719,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
     for (uint32_t i = 0; i < *count; ++i) {
         if (list[i].base_score > top_base) top_base = list[i].base_score;
     }
-    uint32_t injected = 0;
+    uint32_t& injected = *io_injected;
     uint32_t hits = 0;
     uint32_t max_count = 0;
     store_scan(prefix, prefix_len, kMaxCandidates,
@@ -714,6 +742,8 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                            !Frame::equal(list[i].text, list[i].len, word,
                                          word_len))
                            continue;
+                       if (for_corrected && !list[i].from_corrected)
+                           return true;
                        list[i].score += boost;
                        if (base == 0)
                            set_counter_base(key, key_len, list[i].base_score);
@@ -735,6 +765,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    candidate.source_len = 4;
                    candidate.words = 1;
                    candidate.comment = "自造";
+                   candidate.from_corrected = for_corrected;
                    ++injected;
                    ++hits;
                    return true;
@@ -825,6 +856,11 @@ bool looks_english(const Frame& frame, const char* raw, uint32_t raw_len) {
     bool complete = false;
     if (!span_bool(frame.workspace_value(key.text), &complete)) return false;
     if (complete || raw_len < 2) return false;
+    WorkspaceKey abbr_key = full_key("pime-pinyin-parse", "abbreviation");
+    bool abbr = false;
+    if (span_bool(frame.workspace_value(abbr_key.text), &abbr) && abbr &&
+        !(raw[0] >= 'A' && raw[0] <= 'Z'))
+        return false;
     bool vowel = false;
     for (uint32_t i = 0; i < raw_len; ++i) {
         char c = raw[i];
@@ -1079,6 +1115,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     char raw[kMaxRaw];
     const uint32_t raw_len = read_raw(frame, raw, sizeof(raw));
+    char corr_raw[kMaxRaw];
+    const uint32_t corr_raw_len =
+        read_corrected_raw(frame, corr_raw, sizeof(corr_raw));
+    const bool has_corr_raw =
+        corr_raw_len > 0 &&
+        !(corr_raw_len == raw_len &&
+          Frame::equal(corr_raw, corr_raw_len, raw, raw_len));
     const uint64_t now = host_time(1);
 
     const char* type = nullptr;
@@ -1167,10 +1210,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     /* Inject user words first so the boosts below (learning, base, hotwords,
      * recency, word frequency) treat an injected word exactly like the same
      * word when it is present in a larger candidate batch. */
+    uint32_t injected = 0;
     uint32_t max_usr_count = 0;
-    const uint32_t learned = apply_user_words(raw, raw_len, candidates, &count,
-                                              g_max_candidates, &max_usr_count);
-    apply_learning(raw, raw_len, candidates, count, max_usr_count);
+    uint32_t learned = apply_user_words(raw, raw_len, candidates, &count,
+                                        g_max_candidates, &max_usr_count, false,
+                                        &injected);
+    apply_learning(raw, raw_len, candidates, count, max_usr_count, false);
+    if (has_corr_raw && !has_exact_pick(raw, raw_len)) {
+        uint32_t corr_max_usr = 0;
+        learned += apply_user_words(corr_raw, corr_raw_len, candidates, &count,
+                                    g_max_candidates, &corr_max_usr, true,
+                                    &injected);
+        apply_learning(corr_raw, corr_raw_len, candidates, count, corr_max_usr,
+                       true);
+    }
     apply_base_boosts(candidates, count);
     const uint32_t hotword_hits = apply_hotwords(candidates, count);
     apply_recency(candidates, count, now);
@@ -1179,10 +1232,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     sort_candidates(candidates, count);
     if (count > g_max_candidates) count = g_max_candidates;
 
+    if (count > 0 &&
+        text_is(candidates[0].source, candidates[0].source_len, "corrected") &&
+        !candidates[0].comment) {
+        candidates[0].comment = "纠错";
+    }
+
     if (commit && index < count) {
-        learn_selection(candidates, count, index, raw, raw_len, now, &pick);
-        user_learn(raw, raw_len, candidates[index].text, candidates[index].len,
-                   candidates[index].base_score, &pick);
+        const bool use_corr = has_corr_raw && candidates[index].from_corrected;
+        const char* learn_key = use_corr ? corr_raw : raw;
+        const uint32_t learn_key_len = use_corr ? corr_raw_len : raw_len;
+        learn_selection(candidates, count, index, learn_key, learn_key_len, now,
+                        &pick);
+        user_learn(learn_key, learn_key_len, candidates[index].text,
+                   candidates[index].len, candidates[index].base_score, &pick);
         pick.page = 0;
     }
     return respond(out, cap, out_len, candidates, count, &pick, learned,

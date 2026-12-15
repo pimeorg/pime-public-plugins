@@ -1064,6 +1064,82 @@ bool load_full() {
     return true;
 }
 
+/* O(1) exact whole-word index over the compact dictionary, keyed by spaceless
+ * lowercase Pinyin ("zhong guo" -> "zhongguo"). Used to probe soft correction
+ * candidates without running a full lattice per candidate, and to recognise
+ * high-confidence single-word targets on single-key deletions. Each slot
+ * holds `entry_index + 1` (0 = empty) for the highest-scoring Entry with that
+ * spaceless reading. */
+constexpr uint32_t kExactWordSlots = 262144;
+uint32_t g_exact_word_hash[kExactWordSlots];
+
+uint32_t spaceless_hash(const char* text, uint32_t len) {
+    uint32_t h = 2166136261u;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        const char c = text[i];
+        if (c == ' ') continue;
+        h ^= static_cast<uint8_t>(lower_ascii(c));
+        h *= 16777619u;
+        ++count;
+    }
+    h ^= count;
+    h *= 16777619u;
+    return h;
+}
+
+bool key_matches_spaceless(const char* key, uint32_t key_len,
+                           const char* plain, uint32_t plain_len) {
+    uint32_t pi = 0;
+    for (uint32_t ki = 0; ki < key_len; ++ki) {
+        const char kc = key[ki];
+        if (kc == ' ') continue;
+        while (pi < plain_len && plain[pi] == ' ') ++pi;
+        if (pi >= plain_len || lower_ascii(kc) != lower_ascii(plain[pi]))
+            return false;
+        ++pi;
+    }
+    while (pi < plain_len && plain[pi] == ' ') ++pi;
+    return pi == plain_len;
+}
+
+void build_exact_word_index() {
+    for (uint32_t i = 0; i < kExactWordSlots; ++i) g_exact_word_hash[i] = 0;
+    for (uint32_t i = 0; i < g_entry_count; ++i) {
+        const Entry& e = g_entries[i];
+        uint32_t slot =
+            spaceless_hash(e.key, e.key_len) & (kExactWordSlots - 1);
+        for (uint32_t probe = 0; probe < kExactWordSlots; ++probe) {
+            const uint32_t cur = g_exact_word_hash[slot];
+            if (cur == 0) {
+                g_exact_word_hash[slot] = i + 1;
+                break;
+            }
+            const Entry& existing = g_entries[cur - 1];
+            if (key_matches_spaceless(existing.key, existing.key_len, e.key,
+                                      e.key_len)) {
+                if (e.score > existing.score) g_exact_word_hash[slot] = i + 1;
+                break;
+            }
+            slot = (slot + 1) & (kExactWordSlots - 1);
+        }
+    }
+}
+
+const Entry* lookup_exact_word(const char* plain, uint32_t plain_len) {
+    if (plain_len == 0 || g_entry_count == 0) return nullptr;
+    uint32_t slot = spaceless_hash(plain, plain_len) & (kExactWordSlots - 1);
+    for (uint32_t probe = 0; probe < kExactWordSlots; ++probe) {
+        const uint32_t cur = g_exact_word_hash[slot];
+        if (cur == 0) return nullptr;
+        const Entry& e = g_entries[cur - 1];
+        if (key_matches_spaceless(e.key, e.key_len, plain, plain_len))
+            return &e;
+        slot = (slot + 1) & (kExactWordSlots - 1);
+    }
+    return nullptr;
+}
+
 bool load_dict() {
     if (g_dict_loaded) return g_dict_len > 0;
     g_dict_loaded = true;
@@ -1195,6 +1271,7 @@ bool load_dict() {
         }
     }
     g_single_ready = true;
+    build_exact_word_index();
     return g_entry_count > 0;
 }
 
@@ -1904,6 +1981,10 @@ uint32_t read_input(const Frame& frame) {
  * for the letters the correction removes. */
 constexpr int32_t kCorrectionMargin = 6000;
 constexpr uint32_t kProtectMinEntryScore = 12200;
+constexpr uint32_t kSoftMinEntryScore = 10000;
+constexpr int32_t kSoftFragmentMargin = 4500;
+constexpr int32_t kSoftWeakWordMargin = 800;
+constexpr int32_t kRunnerUpPenalty = 2500;
 
 struct Built {
     Candidate list[kMaxCandidates];
@@ -1917,11 +1998,21 @@ struct Built {
 Built g_literal;
 Built g_fixed;
 
+bool is_raw_or_mixed_source(const char* source) {
+    if (!source) return false;
+    const uint32_t n = cstr_len(source);
+    return (n == 3 && Frame::equal(source, 3, "raw", 3)) ||
+           (n == 5 && Frame::equal(source, 5, "mixed", 5));
+}
+
 /* Log2 score of the dictionary entry that produced this whole-input
- * candidate, or 0 when it did not come from a single entry. g_direct is built
- * from the current input, so this must be called before composing the
- * corrected reading replaces it. */
-uint32_t direct_entry_score(const Candidate& candidate) {
+ * candidate, or 0 when it did not come from a single entry. `unabbreviated`
+ * reports whether the entry covered every input syllable without prefix
+ * stretching ("ni hao" for "nihao" is unabbreviated; "bian hao" for "bihao"
+ * or "ke yong" for "keyo" stretched an incomplete prefix). */
+uint32_t direct_entry_score(const Candidate& candidate, const char* raw_plain,
+                            uint32_t raw_plain_len, bool* unabbreviated) {
+    if (unabbreviated) *unabbreviated = false;
     const uint32_t count =
         g_direct_full_sorted ? g_direct_count : g_direct_pool;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1936,6 +2027,32 @@ uint32_t direct_entry_score(const Candidate& candidate) {
                 if (direct_before(g_direct[j], g_direct[i]) &&
                     ++ahead == kMaxDirect)
                     return 0;
+            }
+        }
+        if (unabbreviated) {
+            if (key_matches_spaceless(entry.key, entry.key_len, raw_plain,
+                                      raw_plain_len)) {
+                *unabbreviated = true;
+            } else if (g_fuzzy) {
+                char c_raw[kMaxInputBytes + 8];
+                char c_ent[kMaxInputBytes + 16];
+                uint32_t c_ent_len = 0;
+                uint32_t ks = 0;
+                for (uint32_t k = 0; k <= entry.key_len; ++k) {
+                    if (k != entry.key_len && entry.key[k] != ' ') continue;
+                    if (k > ks && c_ent_len + 8 < sizeof(c_ent)) {
+                        c_ent_len += canonical(entry.key + ks, k - ks,
+                                               c_ent + c_ent_len);
+                    }
+                    ks = k + 1;
+                }
+                const uint32_t c_raw_len =
+                    raw_plain_len < kMaxInputBytes
+                        ? canonical(raw_plain, raw_plain_len, c_raw)
+                        : 0;
+                if (c_raw_len > 0 && c_raw_len == c_ent_len &&
+                    Frame::equal(c_raw, c_raw_len, c_ent, c_ent_len))
+                    *unabbreviated = true;
             }
         }
         return entry.score;
@@ -1970,6 +2087,80 @@ void best_only(Built* out) {
         if (u > best) best = u;
     }
     out->best = best;
+}
+
+/* Interleaves 1-2 high-confidence fallback candidates from `secondary` behind
+ * the top 1-2 items of `primary` (using g_lm_scratch as temporary workspace),
+ * so an automatic correction never hides the literal reading ("你好哦" behind
+ * "你好", "重钩" behind "中国") and a close literal win still offers the top
+ * corrected whole word on the first page ("你好" behind "你很好喔"). */
+void merge_fallback_candidates(Built* primary, const Built& secondary,
+                               bool primary_is_corrected, uint32_t max_out) {
+    if (primary->count == 0 || secondary.count == 0) return;
+    uint32_t sec_idx[2] = {};
+    uint32_t sec_pick = 0;
+    for (uint32_t i = 0; i < secondary.count && sec_pick < 2; ++i) {
+        const Candidate& c = secondary.list[i];
+        if (is_raw_or_mixed_source(c.source)) continue;
+        /* When literal won, only rescue single-word corrected entries so
+         * multi-word guesses never clutter a valid sentence. */
+        if (!primary_is_corrected && (c.words != 1 || sec_pick >= 1)) continue;
+        if (primary_is_corrected && sec_pick >= 1 && c.words > 1) continue;
+        sec_idx[sec_pick++] = i;
+    }
+    if (sec_pick == 0) return;
+
+    const uint32_t cap = max_out < kMaxCandidates ? max_out : kMaxCandidates;
+    uint32_t head = primary->count >= 2 ? 2 : primary->count;
+    /* If primary#1 outranks primary#2 by a wide margin (> 6000), place the
+     * fallback at slot #2 right behind the clear winner ("1.中国 2.重钩",
+     * "1.你好 2.你好哦") instead of behind a weak homophone. */
+    if (primary_is_corrected && head == 2 &&
+        primary->list[0].score > primary->list[1].score + 6000) {
+        head = 1;
+    }
+
+    uint32_t out_n = 0;
+    auto push_unique = [&](const Candidate& item, uint32_t max_score) {
+        if (out_n >= cap) return;
+        for (uint32_t j = 0; j < out_n; ++j) {
+            if (g_lm_scratch[j].len == item.len &&
+                Frame::equal(g_lm_scratch[j].text, g_lm_scratch[j].len,
+                             item.text, item.len))
+                return;
+        }
+        g_lm_scratch[out_n] = item;
+        if (max_score != 0xFFFFFFFFu && g_lm_scratch[out_n].score > max_score)
+            g_lm_scratch[out_n].score = max_score;
+        ++out_n;
+    };
+
+    for (uint32_t i = 0; i < head; ++i)
+        push_unique(primary->list[i], 0xFFFFFFFFu);
+
+    uint32_t anchor =
+        out_n > 0 && g_lm_scratch[out_n - 1].score > 2
+            ? g_lm_scratch[out_n - 1].score - 1
+            : 1;
+    for (uint32_t i = 0; i < sec_pick; ++i) {
+        push_unique(secondary.list[sec_idx[i]], anchor);
+        if (anchor > 2) --anchor;
+    }
+
+    /* Preserve any raw/mixed passthrough slot from literal at the very end. */
+    const Candidate* tail_raw = nullptr;
+    if (primary_is_corrected && secondary.count > 0 &&
+        is_raw_or_mixed_source(secondary.list[secondary.count - 1].source)) {
+        tail_raw = &secondary.list[secondary.count - 1];
+    }
+    const uint32_t body_cap = (tail_raw && cap > 1) ? cap - 1 : cap;
+    for (uint32_t i = head; i < primary->count && out_n < body_cap; ++i)
+        push_unique(primary->list[i], 0xFFFFFFFFu);
+    if (tail_raw && out_n < cap)
+        push_unique(*tail_raw, 1);
+
+    for (uint32_t i = 0; i < out_n; ++i) primary->list[i] = g_lm_scratch[i];
+    primary->count = out_n;
 }
 
 /* Collects candidates from the current g_input beam. */
@@ -2190,39 +2381,47 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         compose();
         build_candidates(&literal, true);
     }
-    /* The literal lattice (and g_direct with it) is about to be replaced by
-     * the corrected one; remember how long the literal input was and how
-     * strong its best whole-word match is. */
-    const uint32_t literal_len = g_input_len;
-    const uint32_t literal_word_score =
-        literal.count > 0 && literal.list[0].words == 1
-            ? direct_entry_score(literal.list[0]) : 0;
-
-    /* Auto-correction is an alternative reading, not a rewrite: the literal
-     * keys have their own lattice ("xxie" -> 谢谢), and the corrected spelling
-     * only takes over when it is clearly better.
-     *
-     * A strong single entry covers the whole input: that is deliberate, never
-     * delete letters to turn it into another word. A rare whole-input phrase
-     * from the expanded dictionary does not get that veto; it is compared
-     * after adding back the per-letter word bonus the shorter corrected input
-     * could not earn, and only needs to break even. */
-    const bool literal_whole_word =
-        literal.count > 0 && literal.list[0].words == 1;
-    const bool strong_literal_word =
-        literal_whole_word && literal_word_score >= kProtectMinEntryScore;
-    const bool weak_literal_word = literal_whole_word && !strong_literal_word;
 
     /* Snapshot the typed letters; the correction lattices overwrite g_input. */
     char raw[kMaxInputBytes];
     const uint32_t raw_len = g_input_len;
+    const uint32_t literal_tail_len = g_tail_len;
     for (uint32_t i = 0; i < raw_len; ++i) raw[i] = g_input[i];
+    const bool literal_pure_syllables =
+        !g_has_breaks && raw_len > 0 && all_syllables(raw, raw_len);
 
-    /* Parse now hands over every equally-ranked reading ("wishi" ties
-     * "woshi"/"wushi"); older producers only fill `corrected`. */
+    const uint32_t literal_len = raw_len;
+    bool literal_unabbreviated = false;
+    const uint32_t literal_word_score =
+        literal.count > 0 && literal.list[0].words == 1
+            ? direct_entry_score(literal.list[0], raw, raw_len,
+                                 &literal_unabbreviated)
+            : 0;
+
+    /* A strong single entry covers the whole input: intentional abbreviations
+     * ("xxie" -> 谢谢) and exact full-syllable words ("nihao" -> 你好) are
+     * protected. When the raw input is already pure complete syllables
+     * ("bihao", "keyo"), a phrase that only matched by stretching a syllable
+     * prefix ("bian hao" -> 编号, "ke yong" -> 可用) does not get unconditional
+     * veto power and competes on score instead. */
+    const bool literal_whole_word =
+        literal.count > 0 && literal.list[0].words == 1;
+    const bool strong_unabbreviated_word =
+        literal_whole_word && literal_word_score >= kProtectMinEntryScore &&
+        literal_unabbreviated;
+    const bool strong_abbrev_word =
+        literal_whole_word && literal_word_score >= kProtectMinEntryScore &&
+        !literal_pure_syllables && !literal_unabbreviated;
+    const bool strong_literal_word = strong_unabbreviated_word;
+    const bool weak_literal_word = literal_whole_word && !strong_literal_word;
+
     char corrections[kMaxCorrections][kMaxInputBytes];
     uint32_t correction_count = 0;
+    uint64_t primary_corr_count = 0;
     {
+        WorkspaceKey pkey = full_key(kParseId, "primary_corrections");
+        span_uint(frame.workspace_value(pkey.text), &primary_corr_count);
+
         WorkspaceKey ckey = full_key(kParseId, "corrections");
         ArrayView array = ArrayView::of(frame.workspace_value(ckey.text));
         if (array.valid) {
@@ -2247,11 +2446,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 correction_count = 1;
             }
         }
+        if (primary_corr_count == 0 || primary_corr_count > correction_count)
+            primary_corr_count = correction_count;
     }
 
-    /* Build a lattice per reading and keep the highest-scoring one; only the
-     * dictionary can settle cases the syllable search ties. Score with the
-     * same short-input word bonus the final decision applies. */
     Built& fixed = g_fixed;
     fixed.count = 0;
     fixed.best = 0;
@@ -2259,13 +2457,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t best_corr_len = 0;
     int64_t best_corr_score = 0;
     bool have_corr = false;
+    bool is_soft_corr = false;
+    int64_t best_soft_norm_score = 0;
+
     for (uint32_t ci = 0; !strong_literal_word && ci < correction_count; ++ci) {
         uint32_t cand_len = 0;
         while (corrections[ci][cand_len]) ++cand_len;
         if (cand_len == 0) continue;
+        /* Protect strong intentional abbreviations ("xxie" -> 谢谢) from
+         * length-shrinking deletions ("xie"), while allowing same-length
+         * whole-word swaps ("shemne" -> "shenme", "niaho" -> "nihao"). */
+        if (strong_abbrev_word && cand_len < literal_len) continue;
         if (cand_len == raw_len &&
             Frame::equal(corrections[ci], cand_len, raw, raw_len))
-            continue; /* the correction is the typed string itself */
+            continue;
         g_input_len = 0;
         g_tail_len = 0;
         g_mixed_raw_len = 0;
@@ -2279,6 +2484,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (weak_literal_word && literal_len > cand_len)
             score += static_cast<int64_t>(kWordBonus) *
                      static_cast<int64_t>(literal_len - cand_len);
+        /* Prevent an untyped inserted letter ("zhoudao" vs "zhidao") from
+         * winning the tournament solely via an extra letter's cohesion bonus. */
+        if (literal_len >= 3 && cand_len > literal_len)
+            score -= static_cast<int64_t>(kWordBonus) *
+                     static_cast<int64_t>(cand_len - literal_len);
+        if (ci >= primary_corr_count) score -= kRunnerUpPenalty;
         if (!have_corr || score > best_corr_score) {
             have_corr = true;
             best_corr_score = score;
@@ -2286,6 +2497,50 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             for (uint32_t k = 0; k < cand_len; ++k) best_corr[k] = corrections[ci][k];
         }
     }
+
+    /* Soft corrections for already-segmentable inputs ("zhonggou" -> "zhongguo",
+     * "pengyuo" -> "pengyou", "biejing" -> "beijing", "nihaoo" -> "nihao",
+     * "shuruga" -> "shurufa"): O(1) whole-word hash probes select at most one
+     * common whole-word candidate to materialize. */
+    if (!strong_literal_word && !have_corr && literal_tail_len == 0) {
+        WorkspaceKey skey = full_key(kParseId, "soft_corrections");
+        ArrayView sarr = ArrayView::of(frame.workspace_value(skey.text));
+        if (sarr.valid && sarr.count > 0) {
+            auto cur = sarr.cursor();
+            for (uint64_t i = 0; i < sarr.count; ++i) {
+                MapView item = cur.map();
+                if (!item.valid) continue;
+                const char* sc_text = nullptr;
+                uint32_t sc_len = 0;
+                uint64_t sc_cost = 3000;
+                if (!item.text("text", &sc_text, &sc_len) || sc_len == 0 ||
+                    sc_len >= kMaxInputBytes)
+                    continue;
+                item.uint("cost", &sc_cost);
+                if (sc_len == raw_len &&
+                    Frame::equal(sc_text, sc_len, raw, raw_len))
+                    continue;
+                const Entry* ew = lookup_exact_word(sc_text, sc_len);
+                if (!ew || ew->score < kSoftMinEntryScore) continue;
+                const int64_t norm =
+                    static_cast<int64_t>(kScoreBase) +
+                    static_cast<int64_t>(ew->score) - kContextLog +
+                    static_cast<int64_t>(kWordBonus) *
+                        static_cast<int64_t>(literal_len > 0 ? literal_len - 1
+                                                             : 0) -
+                    static_cast<int64_t>(sc_cost);
+                if (!have_corr || norm > best_soft_norm_score) {
+                    have_corr = true;
+                    is_soft_corr = true;
+                    best_soft_norm_score = norm;
+                    best_corr_len = sc_len;
+                    for (uint32_t k = 0; k < sc_len; ++k)
+                        best_corr[k] = lower_ascii(sc_text[k]);
+                }
+            }
+        }
+    }
+
     uint32_t corrected_len = 0;
     if (have_corr) {
         corrected_len = best_corr_len;
@@ -2299,24 +2554,55 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         for (uint32_t i = 0; i < fixed.count; ++i)
             fixed.list[i].source = "corrected";
     }
-    int64_t fixed_best = fixed.best;
-    if (weak_literal_word && corrected_len > 0 && literal_len > corrected_len)
-        fixed_best += static_cast<int64_t>(kWordBonus) *
-                      static_cast<int64_t>(literal_len - corrected_len);
-    const bool use_corrected =
-        fixed.count > 0 && !strong_literal_word &&
-        (literal.count == 0 ||
-         fixed_best > static_cast<int64_t>(literal.best) +
-             (weak_literal_word ? 0 : kCorrectionMargin));
+
+    bool use_corrected = false;
+    if (fixed.count > 0 && !strong_literal_word) {
+        if (is_soft_corr) {
+            const int64_t margin =
+                weak_literal_word ? kSoftWeakWordMargin : kSoftFragmentMargin;
+            use_corrected =
+                literal.count == 0 ||
+                best_soft_norm_score >
+                    static_cast<int64_t>(literal.best) + margin;
+        } else {
+            int64_t fixed_best = fixed.best;
+            if (weak_literal_word && corrected_len > 0 &&
+                literal_len > corrected_len) {
+                fixed_best += static_cast<int64_t>(kWordBonus) *
+                              static_cast<int64_t>(literal_len - corrected_len);
+            } else if (!literal_whole_word && corrected_len > 0 &&
+                       literal_len == corrected_len + 1) {
+                /* Single stray key deleted ("nnihao" -> "nihao"): restore half
+                 * the lost letter cohesion when the correction is a common
+                 * single dictionary word; multi-letter deletions ("nihhaoo")
+                 * keep the stricter unadjusted margin. */
+                const Entry* ew = lookup_exact_word(best_corr, corrected_len);
+                if (ew && ew->score >= kProtectMinEntryScore)
+                    fixed_best += kWordBonus / 2;
+            }
+            use_corrected =
+                literal.count == 0 ||
+                fixed_best > static_cast<int64_t>(literal.best) +
+                                 (weak_literal_word ? 0 : kCorrectionMargin);
+        }
+    }
+
+    apply_context_lm(literal.list, literal.count);
+    if (fixed.count > 0) apply_context_lm(fixed.list, fixed.count);
+
+    const uint32_t wanted =
+        g_context_candidates ? g_context_candidates : g_max_candidates;
     Built& primary = use_corrected ? fixed : literal;
-    apply_context_lm(primary.list, primary.count);
+    const Built& secondary = use_corrected ? literal : fixed;
+    if (fixed.count > 0 && literal.count > 0)
+        merge_fallback_candidates(&primary, secondary, use_corrected, wanted);
 
     Writer w(out, cap);
     w.map(4);
     w.key("state");
     w.map(0);
     w.key("workspace");
-    w.map(1);
+    w.map(use_corrected && corrected_len > 0 ? 2 : 1);
     w.key("candidates");
     w.array(primary.count);
     for (uint32_t i = 0; i < primary.count; ++i) {
@@ -2329,6 +2615,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         w.text(primary.list[i].source);
         w.key("words");
         w.u64(primary.list[i].words);
+    }
+    if (use_corrected && corrected_len > 0) {
+        w.key("corrected_raw");
+        w.text(best_corr, corrected_len);
     }
     w.key("handled");
     w.boolean(primary.count > 0);

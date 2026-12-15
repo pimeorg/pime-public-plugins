@@ -1,0 +1,31 @@
+name: corrected-badge-and-canonical-reading-learning
+steps:
+  - event: { type: text, text: zhonggou }
+    workspace:
+      plugin/pime-pinyin-parse/raw: zhonggou
+      plugin/pime-pinyin-parse/complete: true
+      plugin/pime-pinyin-translate/corrected_raw: zhongguo
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 中国, score: 555000, source: corrected, words: 1 }
+        - { text: 忠告, score: 542000, source: corrected, words: 1 }
+        - { text: 重钩, score: 541000, source: dict, words: 1 }
+    expect:
+      first_candidate: { text: 中国, comment: 纠错 }
+  - event: { type: candidate, index: 1 }
+    workspace:
+      plugin/pime-pinyin-parse/raw: zhonggou
+      plugin/pime-pinyin-parse/complete: true
+      plugin/pime-pinyin-translate/corrected_raw: zhongguo
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 中国, score: 555000, source: corrected, words: 1 }
+        - { text: 忠告, score: 542000, source: corrected, words: 1 }
+        - { text: 重钩, score: 541000, source: dict, words: 1 }
+  - event: { type: text, text: zhongguo }
+    workspace:
+      plugin/pime-pinyin-parse/raw: zhongguo
+      plugin/pime-pinyin-parse/complete: true
+      plugin/pime-pinyin-translate/candidates:
+        - { text: 中国, score: 555000, source: dict, words: 1 }
+        - { text: 忠告, score: 542000, source: dict, words: 1 }
+    expect:
+      first_candidate: { text: 忠告, comment: 常用 }
