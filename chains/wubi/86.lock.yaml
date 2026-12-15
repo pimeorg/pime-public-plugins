@@ -7,20 +7,20 @@ chain: '86'
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.0
-  code_hash: sha256:e04c4788853ec1ac131803776588772d7f635b27c7b70b9b7fb747c89333ed56
+  version: 1.4.1
+  code_hash: sha256:5380bf62abfd6bd65caad76778b5014ba8150a30959521ce963fe2aac92e762a
 - id: pime-wubi-parse
-  version: 1.1.1
-  code_hash: sha256:7b8ab3eafe77c2abac2793adb9bed87797a95d6dab7c470812661e3e70effb88
+  version: 1.1.2
+  code_hash: sha256:ccebffb3f64544c0765906049709510d3396df5f799049773e6ccff3b5bfe341
 - id: pime-wubi-translate
-  version: 1.1.0
-  code_hash: sha256:7273abbb6ded38aaf49ecbc40d438bdbf764ab41608158333b921cc3b7d8e3d2
+  version: 1.1.1
+  code_hash: sha256:a5f901b30e3595548bca6174ab2b741ea0ff6d960d278cd6ac21bbb0119bc2ab
 - id: pime-rank-default
-  version: 1.0.0
-  code_hash: sha256:7ad4bfe3175769480f9abd9c2a804607b2af1da825af7f3a49cd8256d0f9a45a
+  version: 1.0.1
+  code_hash: sha256:dc6d87b12e008908103d226f38c745b93fa1caa6291ca914a4ad7a44c56b44f6
 - id: pime-candidates-format
-  version: 1.6.0
-  code_hash: sha256:585f53b6011d5761a0cc3066b54b91216f55f83f56c9a427a2579526e82c19b6
+  version: 1.7.1
+  code_hash: sha256:d2d13af4974a162c927d1c6d1f3a0795eac9da3df2d49c6322a1fb80499a96be
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

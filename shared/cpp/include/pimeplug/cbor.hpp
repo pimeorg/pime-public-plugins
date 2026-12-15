@@ -11,9 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "memory.hpp"
+
 namespace pimeplug {
 
-inline uint32_t cstr_len(const char* text) {
+inline constexpr uint32_t cstr_len(const char* text) {
     uint32_t n = 0;
     while (text && text[n]) ++n;
     return n;
@@ -180,9 +182,9 @@ struct MapView {
             if (!read_head(&p, end, &kmajor, &klen)) return none;
             if (kmajor != 3 || klen > static_cast<uint64_t>(end - p)) return none;
             const uint8_t* value_start = p + klen;
-            bool match = (klen == key_len);
-            for (uint32_t j = 0; match && j < key_len; ++j)
-                if (p[j] != static_cast<uint8_t>(key[j])) match = false;
+            const bool match =
+                (klen == key_len) &&
+                (key_len == 0 || __builtin_memcmp(p, key, key_len) == 0);
             p = value_start;
             Span value;
             if (!value_span(p, end, &value)) return none;
@@ -286,11 +288,11 @@ public:
     void text(const char* s, uint32_t n) {
         if (!s && n) return fail();
         head(3, n);
-        for (uint32_t i = 0; i < n; ++i) put_raw(static_cast<uint8_t>(s[i]));
+        raw(reinterpret_cast<const uint8_t*>(s), n);
     }
     void bytes(const uint8_t* d, uint32_t n) {
         head(2, n);
-        for (uint32_t i = 0; i < n; ++i) put_raw(d[i]);
+        raw(d, n);
     }
     void key(const char* k) { text(k); }
     void key(const char* k, uint32_t n) { text(k, n); }
@@ -305,7 +307,14 @@ public:
     void boolean(bool b) { head(7, b ? 21 : 20); }
     void null() { head(7, 22); }
     void raw(const uint8_t* d, uint32_t n) {
-        for (uint32_t i = 0; i < n; ++i) put_raw(d[i]);
+        if (n == 0) return;
+        if (!ok_ || static_cast<uint64_t>(len_) + n > cap_) {
+            ok_ = false;
+            len_ += n;
+            return;
+        }
+        __builtin_memcpy(buf_ + len_, d, n);
+        len_ += n;
     }
 
 private:
@@ -392,9 +401,7 @@ struct Frame {
 
     static bool equal(const char* a, uint32_t an, const char* b, uint32_t bn) {
         if (an != bn) return false;
-        for (uint32_t i = 0; i < an; ++i)
-            if (a[i] != b[i]) return false;
-        return true;
+        return an == 0 || __builtin_memcmp(a, b, an) == 0;
     }
 };
 

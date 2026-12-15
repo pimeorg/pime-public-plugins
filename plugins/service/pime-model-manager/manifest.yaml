@@ -1,6 +1,6 @@
 description: 服务：语音/手写/语言模型目录、启停与声明哈希校验
 id: pime-model-manager
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

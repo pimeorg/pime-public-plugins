@@ -7,14 +7,14 @@ chain: extras
 core: 1.0.0
 plugins:
 - id: pime-dict-packs
-  version: 1.0.0
-  code_hash: sha256:b3e6bdaedfae6ba08114cb7da1d5244fd44f956bcfd7ba39dea28209e8ffba4c
+  version: 1.0.1
+  code_hash: sha256:ea0a8be19342c2c007b743e8a64f991921020c8b05d4fd3e12ff723ddd72069f
 - id: pime-personal-merge
-  version: 1.0.0
-  code_hash: sha256:9a53f54ccb9ac42095af93666ca73aa20f0449aff3d4307e9bbbff665c2214eb
+  version: 1.0.1
+  code_hash: sha256:e11c23dd39bbb6f67fae0aeb81a1eac2de4d91d4c3d9924e248f4be3ada878e8
 - id: pime-model-manager
-  version: 1.0.0
-  code_hash: sha256:ce94fc7c18469538194f79d06997abb544dae238435192f46c08644cd9fe7258
+  version: 1.0.1
+  code_hash: sha256:6437db48d075632bc97679ecf211a15aefb7440ca5625d7e965786dc3a4ec1a2
 - id: pime-cloud-hotwords
   version: 1.0.0
   code_hash: sha256:18e6865aacac236a6543233ec4c801fc955626072455f5eae6941649723d1dcf

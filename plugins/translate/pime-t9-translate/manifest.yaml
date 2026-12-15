@@ -1,6 +1,6 @@
 description: 九键/14 键翻译：键码串按音节编码匹配词表，产出候选
 id: pime-t9-translate
-version: 1.0.1
+version: 1.0.2
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

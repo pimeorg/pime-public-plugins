@@ -37,6 +37,8 @@ alignas(8) uint8_t g_scratch[kScratchBytes];
 
 bool g_enabled = true;
 uint32_t g_max_entries = 32;
+uint32_t g_cached_total = 0;
+bool g_total_ready = false;
 
 struct Result {
     uint32_t merged = 0;
@@ -170,6 +172,8 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
     g_max_entries = 32;
+    g_cached_total = 0;
+    g_total_ready = false;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -192,6 +196,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Result result;
     const char* type = nullptr;
     uint32_t type_len = 0;
+    bool mutated = false;
     if (g_enabled && frame.event.text("type", &type, &type_len) &&
         text_equal(type, type_len, "personal.merge")) {
         ArrayView entries = ArrayView::of(frame.event.get("entries"));
@@ -213,23 +218,34 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 merge_entry(key, key_len, lamport, value, value_len, &result);
                 ++handled;
             }
+            mutated = result.merged > 0;
         }
     }
-    result.total = count_entries();
+    if (!g_total_ready || mutated) {
+        g_cached_total = count_entries();
+        g_total_ready = true;
+    }
+    result.total = g_cached_total;
     return respond(out, cap, out_len, result);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
                                       uint32_t cap, uint32_t* out_len) {
     if (!out_len) return PIME_INVALID;
+    if (!g_total_ready) {
+        g_cached_total = count_entries();
+        g_total_ready = true;
+    }
     Result result;
-    result.total = count_entries();
+    result.total = g_cached_total;
     return respond(out, cap, out_len, result);
 }
 
 PIME_EXPORT void pime_shutdown(void) {
     g_enabled = true;
     g_max_entries = 32;
+    g_cached_total = 0;
+    g_total_ready = false;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

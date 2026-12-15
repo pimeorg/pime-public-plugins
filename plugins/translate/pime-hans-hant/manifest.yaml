@@ -1,6 +1,6 @@
 description: 简→繁转换：词组优先最长匹配，重写候选文本
 id: pime-hans-hant
-version: 1.0.1
+version: 1.0.2
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

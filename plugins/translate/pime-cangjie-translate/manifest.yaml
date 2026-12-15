@@ -1,6 +1,6 @@
 description: 仓颉词典翻译：字母码查词表，整码在前、补全在后
 id: pime-cangjie-translate
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

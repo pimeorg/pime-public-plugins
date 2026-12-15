@@ -47,6 +47,12 @@ struct Pack {
     bool enabled = false;
 };
 
+Pack g_cached_packs[kMaxPacks];
+uint32_t g_cached_pack_count = 0;
+bool g_packs_state_ready = false;
+alignas(8) uint8_t g_steady_out[1024];
+uint32_t g_steady_out_len = 0;
+
 /* Splits the asset into pack rows. */
 uint32_t load_packs(Pack* packs) {
     if (!g_loaded) {
@@ -173,6 +179,21 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
 }
 
+void ensure_packs_state() {
+    if (g_packs_state_ready) return;
+    g_cached_pack_count = load_packs(g_cached_packs);
+    for (uint32_t i = 0; i < g_cached_pack_count; ++i) {
+        g_cached_packs[i].enabled = pack_state(g_cached_packs[i]);
+    }
+    g_steady_out_len = 0;
+    uint32_t len = 0;
+    if (respond(g_steady_out, sizeof(g_steady_out), &len, g_cached_packs,
+                g_cached_pack_count, nullptr, 0, false) == PIME_OK) {
+        g_steady_out_len = len;
+    }
+    g_packs_state_ready = true;
+}
+
 }  // namespace
 
 extern "C" {
@@ -180,6 +201,8 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
     g_disabled_len = 0;
+    g_packs_state_ready = false;
+    g_steady_out_len = 0;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -204,48 +227,69 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
-    Pack packs[kMaxPacks];
-    const uint32_t count = load_packs(packs);
-    for (uint32_t i = 0; i < count; ++i) packs[i].enabled = pack_state(packs[i]);
-
-    const char* changed = nullptr;
-    uint32_t changed_len = 0;
-    bool changed_state = false;
+    ensure_packs_state();
 
     const char* type = nullptr;
     uint32_t type_len = 0;
     if (g_enabled && frame.event.text("type", &type, &type_len) &&
         text_equal(type, type_len, "dictpack")) {
+        const char* changed = nullptr;
+        uint32_t changed_len = 0;
+        bool changed_state = false;
         const char* id = nullptr;
         uint32_t id_len = 0;
         bool enabled = true;
         if (frame.event.text("id", &id, &id_len) &&
             frame.event.boolean("enabled", &enabled) && id_len < kMaxId) {
-            for (uint32_t i = 0; i < count; ++i) {
-                if (packs[i].id_len != id_len ||
-                    !Frame::equal(packs[i].id, packs[i].id_len, id, id_len))
+            for (uint32_t i = 0; i < g_cached_pack_count; ++i) {
+                if (g_cached_packs[i].id_len != id_len ||
+                    !Frame::equal(g_cached_packs[i].id, g_cached_packs[i].id_len,
+                                  id, id_len))
                     continue;
-                pack_set(packs[i], enabled);
-                packs[i].enabled = enabled;
+                pack_set(g_cached_packs[i], enabled);
+                g_cached_packs[i].enabled =
+                    !in_list(g_disabled, g_disabled_len, g_cached_packs[i].id,
+                             g_cached_packs[i].id_len) &&
+                    enabled;
                 changed = id;
                 changed_len = id_len;
-                changed_state = enabled;
+                changed_state = g_cached_packs[i].enabled;
+                g_steady_out_len = 0;
+                uint32_t slen = 0;
+                if (respond(g_steady_out, sizeof(g_steady_out), &slen,
+                            g_cached_packs, g_cached_pack_count, nullptr, 0,
+                            false) == PIME_OK) {
+                    g_steady_out_len = slen;
+                }
                 break;
             }
         }
+        return respond(out, cap, out_len, g_cached_packs, g_cached_pack_count,
+                       changed, changed_len, changed_state);
     }
 
-    return respond(out, cap, out_len, packs, count, changed, changed_len,
-                   changed_state);
+    if (g_steady_out_len > 0) {
+        *out_len = g_steady_out_len;
+        if (g_steady_out_len > cap) return PIME_BUFFER_TOO_SMALL;
+        __builtin_memcpy(out, g_steady_out, g_steady_out_len);
+        return PIME_OK;
+    }
+    return respond(out, cap, out_len, g_cached_packs, g_cached_pack_count,
+                   nullptr, 0, false);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
                                       uint32_t cap, uint32_t* out_len) {
     if (!out_len) return PIME_INVALID;
-    Pack packs[kMaxPacks];
-    const uint32_t count = load_packs(packs);
-    for (uint32_t i = 0; i < count; ++i) packs[i].enabled = pack_state(packs[i]);
-    return respond(out, cap, out_len, packs, count, nullptr, 0, false);
+    ensure_packs_state();
+    if (g_steady_out_len > 0) {
+        *out_len = g_steady_out_len;
+        if (g_steady_out_len > cap) return PIME_BUFFER_TOO_SMALL;
+        __builtin_memcpy(out, g_steady_out, g_steady_out_len);
+        return PIME_OK;
+    }
+    return respond(out, cap, out_len, g_cached_packs, g_cached_pack_count,
+                   nullptr, 0, false);
 }
 
 PIME_EXPORT void pime_shutdown(void) {
@@ -253,6 +297,8 @@ PIME_EXPORT void pime_shutdown(void) {
     g_asset_len = 0;
     g_enabled = true;
     g_disabled_len = 0;
+    g_packs_state_ready = false;
+    g_steady_out_len = 0;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

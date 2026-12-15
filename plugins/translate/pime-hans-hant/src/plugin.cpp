@@ -71,9 +71,28 @@ void set_source(Item* item, const char* text, uint32_t len) {
     item->source_len = n;
 }
 
+struct HansSlot {
+    const char* key = nullptr;
+    const char* val = nullptr;
+    uint16_t key_len = 0;
+    uint16_t val_len = 0;
+};
+constexpr uint32_t kHansHashSlots = 4096;
+HansSlot g_hans_hash[kHansHashSlots];
+
+uint32_t hans_hash_bytes(const char* s, uint32_t len) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint8_t>(s[i]);
+        h *= 16777619u;
+    }
+    return h;
+}
+
 bool load_table() {
     if (g_loaded) return g_table_len > 0;
     g_loaded = true;
+    for (uint32_t i = 0; i < kHansHashSlots; ++i) g_hans_hash[i] = HansSlot{};
     AssetHandle handle;
     if (!asset_open("hans-hant.tsv", &handle)) return false;
     uint32_t size = 0;
@@ -84,15 +103,9 @@ bool load_table() {
         ok = asset_read(handle, 0, size, g_table, sizeof(g_table), &got) &&
              got > 0;
     asset_close(handle);
-    if (ok) g_table_len = got;
-    return ok;
-}
+    if (!ok) return false;
+    g_table_len = got;
 
-/* Finds the traditional text for the first `key_chars` codepoints of `text`. */
-bool lookup(const char* text, uint32_t len, uint32_t key_chars, const char** out,
-            uint32_t* out_len, uint32_t* key_bytes) {
-    const uint32_t key_len = utf8_prefix_bytes(text, len, key_chars);
-    if (key_len == 0) return false;
     const char* data = reinterpret_cast<const char*>(g_table);
     uint32_t i = 0;
     while (i < g_table_len) {
@@ -105,12 +118,42 @@ bool lookup(const char* text, uint32_t len, uint32_t key_chars, const char** out
         if (n == 0 || line[0] == '#') continue;
         uint32_t sep = 0;
         while (sep < n && line[sep] != '\t') ++sep;
-        if (sep != key_len || sep >= n) continue;
-        if (!Frame::equal(line, sep, text, key_len)) continue;
-        *out = line + sep + 1;
-        *out_len = n - sep - 1;
-        *key_bytes = key_len;
-        return *out_len > 0;
+        if (sep == 0 || sep >= n || n - sep - 1 == 0) continue;
+        uint32_t slot = hans_hash_bytes(line, sep) & (kHansHashSlots - 1);
+        for (uint32_t p = 0; p < kHansHashSlots; ++p) {
+            if (g_hans_hash[slot].key_len == 0) {
+                g_hans_hash[slot].key = line;
+                g_hans_hash[slot].key_len = static_cast<uint16_t>(sep);
+                g_hans_hash[slot].val = line + sep + 1;
+                g_hans_hash[slot].val_len = static_cast<uint16_t>(n - sep - 1);
+                break;
+            }
+            if (g_hans_hash[slot].key_len == sep &&
+                Frame::equal(g_hans_hash[slot].key, sep, line, sep)) {
+                break;
+            }
+            slot = (slot + 1) & (kHansHashSlots - 1);
+        }
+    }
+    return true;
+}
+
+/* Finds the traditional text for the first `key_chars` codepoints of `text`. */
+bool lookup(const char* text, uint32_t len, uint32_t key_chars, const char** out,
+            uint32_t* out_len, uint32_t* key_bytes) {
+    const uint32_t key_len = utf8_prefix_bytes(text, len, key_chars);
+    if (key_len == 0) return false;
+    uint32_t slot = hans_hash_bytes(text, key_len) & (kHansHashSlots - 1);
+    for (uint32_t p = 0; p < kHansHashSlots; ++p) {
+        const HansSlot& s = g_hans_hash[slot];
+        if (s.key_len == 0) return false;
+        if (s.key_len == key_len && Frame::equal(s.key, key_len, text, key_len)) {
+            *out = s.val;
+            *out_len = s.val_len;
+            *key_bytes = key_len;
+            return s.val_len > 0;
+        }
+        slot = (slot + 1) & (kHansHashSlots - 1);
     }
     return false;
 }

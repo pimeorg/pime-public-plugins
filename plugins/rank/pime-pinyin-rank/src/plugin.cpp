@@ -363,8 +363,14 @@ void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
     });
 }
 
+void apply_recency_batch(Candidate* list, uint32_t count, uint64_t now);
+
 void apply_recency(Candidate* list, uint32_t count, uint64_t now) {
-    if (now == 0 || g_recent_boost == 0) return;
+    if (count == 0 || now == 0 || g_recent_boost == 0) return;
+    if (count > 8) {
+        apply_recency_batch(list, count, now);
+        return;
+    }
     for (uint32_t i = 0; i < count; ++i) {
         char key[kMaxKey];
         uint32_t key_len = 0;
@@ -377,8 +383,6 @@ void apply_recency(Candidate* list, uint32_t count, uint64_t now) {
             continue;
         uint64_t stamp = 0;
         if (!parse_uint(value, value_len, &stamp) || stamp > now) continue;
-        /* Coarse age buckets keep the ordering stable between the call that
-         * displayed the list and the candidate event that selects from it. */
         const uint64_t age = (now - stamp) / 3600000ull * 3600000ull;
         if (age >= kRecentWindowMs) continue;
         const uint32_t boost = static_cast<uint32_t>(
@@ -790,8 +794,180 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
 /* Global word frequency: a count per committed text, independent of how it was
  * spelled. The exact-reading pick stays stronger (learn_boost); this weaker
  * signal carries a word the user actually uses into other readings. */
+struct BoostHashTable {
+    static constexpr uint32_t kMaxEntries = 512;
+    static constexpr uint32_t kSlots = 1024;
+    static constexpr uint32_t kArenaCap = 32768;
+
+    uint16_t slot_idx[kSlots];
+    uint16_t entry_off[kMaxEntries];
+    uint8_t entry_len[kMaxEntries];
+    uint32_t entry_val[kMaxEntries];
+    char arena[kArenaCap];
+    uint32_t entry_count = 0;
+    uint32_t arena_len = 0;
+
+    static uint32_t hash_bytes(const char* s, uint32_t n) {
+        uint32_t h = 2166136261u;
+        for (uint32_t i = 0; i < n; ++i) {
+            h ^= static_cast<uint8_t>(s[i]);
+            h *= 16777619u;
+        }
+        return h;
+    }
+
+    void clear() {
+        for (uint32_t i = 0; i < kSlots; ++i) slot_idx[i] = 0;
+        entry_count = 0;
+        arena_len = 0;
+    }
+
+    bool insert(const char* word, uint32_t len, uint32_t val) {
+        if (len == 0 || len > 255 || entry_count >= kMaxEntries ||
+            arena_len + len > kArenaCap)
+            return false;
+        uint32_t slot = hash_bytes(word, len) & (kSlots - 1);
+        for (uint32_t p = 0; p < kSlots; ++p) {
+            const uint16_t ref = slot_idx[slot];
+            if (ref == 0) {
+                const uint32_t idx = entry_count++;
+                entry_off[idx] = static_cast<uint16_t>(arena_len);
+                entry_len[idx] = static_cast<uint8_t>(len);
+                entry_val[idx] = val;
+                __builtin_memcpy(arena + arena_len, word, len);
+                arena_len += len;
+                slot_idx[slot] = static_cast<uint16_t>(idx + 1);
+                return true;
+            }
+            const uint32_t idx = ref - 1u;
+            if (entry_len[idx] == len &&
+                Frame::equal(arena + entry_off[idx], len, word, len)) {
+                entry_val[idx] = val;
+                return true;
+            }
+            slot = (slot + 1) & (kSlots - 1);
+        }
+        return false;
+    }
+
+    bool find(const char* word, uint32_t len, uint32_t* out_val) const {
+        if (entry_count == 0 || len == 0 || len > 255) return false;
+        uint32_t slot = hash_bytes(word, len) & (kSlots - 1);
+        for (uint32_t p = 0; p < kSlots; ++p) {
+            const uint16_t ref = slot_idx[slot];
+            if (ref == 0) return false;
+            const uint32_t idx = ref - 1u;
+            if (entry_len[idx] == len &&
+                Frame::equal(arena + entry_off[idx], len, word, len)) {
+                *out_val = entry_val[idx];
+                return true;
+            }
+            slot = (slot + 1) & (kSlots - 1);
+        }
+        return false;
+    }
+};
+
+BoostHashTable g_boost_map;
+
+void apply_recency_batch(Candidate* list, uint32_t count, uint64_t now) {
+    g_boost_map.clear();
+    uint32_t scanned = 0;
+    bool overflow = false;
+    store_scan("last/", 5, BoostHashTable::kMaxEntries + 1,
+               [&](const char* key, uint32_t key_len, const char* value,
+                   uint32_t value_len) {
+                   ++scanned;
+                   if (scanned > BoostHashTable::kMaxEntries) {
+                       overflow = true;
+                       return false;
+                   }
+                   if (key_len <= 5) return true;
+                   uint64_t stamp = 0;
+                   if (!parse_uint(value, value_len, &stamp) || stamp > now)
+                       return true;
+                   const uint64_t age =
+                       (now - stamp) / 3600000ull * 3600000ull;
+                   if (age >= kRecentWindowMs) return true;
+                   const uint32_t boost = static_cast<uint32_t>(
+                       static_cast<uint64_t>(g_recent_boost) *
+                       (kRecentWindowMs - age) / kRecentWindowMs);
+                   if (!g_boost_map.insert(key + 5, key_len - 5, boost)) {
+                       overflow = true;
+                       return false;
+                   }
+                   return true;
+               });
+    if (!overflow) {
+        if (g_boost_map.entry_count == 0) return;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t boost = 0;
+            if (!g_boost_map.find(list[i].text, list[i].len, &boost)) continue;
+            list[i].score += boost;
+            if (!list[i].comment) list[i].comment = "最近";
+        }
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        char key[kMaxKey];
+        uint32_t key_len = 0;
+        make_key("last/", list[i].text, list[i].len, key, &key_len);
+        char value[32];
+        uint32_t value_len = 0;
+        bool found = false;
+        if (!store_get(key, key_len, value, sizeof(value), &value_len, &found) ||
+            !found)
+            continue;
+        uint64_t stamp = 0;
+        if (!parse_uint(value, value_len, &stamp) || stamp > now) continue;
+        const uint64_t age = (now - stamp) / 3600000ull * 3600000ull;
+        if (age >= kRecentWindowMs) continue;
+        const uint32_t boost = static_cast<uint32_t>(
+            static_cast<uint64_t>(g_recent_boost) *
+            (kRecentWindowMs - age) / kRecentWindowMs);
+        list[i].score += boost;
+        if (!list[i].comment) list[i].comment = "最近";
+    }
+}
+
 uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
-    if (g_word_boost == 0) return 0;
+    if (count == 0 || g_word_boost == 0) return 0;
+    if (count > 8) {
+        g_boost_map.clear();
+        uint32_t scanned = 0;
+        bool overflow = false;
+        store_scan("wf/", 3, BoostHashTable::kMaxEntries + 1,
+                   [&](const char* key, uint32_t key_len, const char* value,
+                       uint32_t value_len) {
+                       ++scanned;
+                       if (scanned > BoostHashTable::kMaxEntries) {
+                           overflow = true;
+                           return false;
+                       }
+                       if (key_len <= 3) return true;
+                       uint32_t c = 0, d = 0;
+                       parse_counter(value, value_len, &c, &d);
+                       c = decayed(c, d);
+                       if (c == 0) return true;
+                       if (!g_boost_map.insert(key + 3, key_len - 3, c)) {
+                           overflow = true;
+                           return false;
+                       }
+                       return true;
+                   });
+        if (!overflow) {
+            if (g_boost_map.entry_count == 0) return 0;
+            uint32_t hits = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t c = 0;
+                if (!g_boost_map.find(list[i].text, list[i].len, &c)) continue;
+                list[i].score += g_word_boost + c * 1000;
+                if (!list[i].comment) list[i].comment = "常用";
+                ++hits;
+            }
+            return hits;
+        }
+    }
     uint32_t hits = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (list[i].len == 0 || list[i].len >= kMaxKey - 3) continue;
@@ -817,6 +993,44 @@ uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
 }
 
 uint32_t apply_hotwords(Candidate* list, uint32_t count) {
+    if (count == 0) return 0;
+    if (count > 4) {
+        g_boost_map.clear();
+        uint32_t scanned = 0;
+        bool overflow = false;
+        store_scan("hot/", 4, BoostHashTable::kMaxEntries + 1,
+                   [&](const char* key, uint32_t key_len, const char* value,
+                       uint32_t value_len) {
+                       ++scanned;
+                       if (scanned > BoostHashTable::kMaxEntries) {
+                           overflow = true;
+                           return false;
+                       }
+                       if (key_len <= 4) return true;
+                       uint64_t weight = 0;
+                       if (!parse_uint(value, value_len, &weight)) return true;
+                       const uint32_t clamped = static_cast<uint32_t>(
+                           weight > 1000000 ? 1000000 : weight);
+                       if (!g_boost_map.insert(key + 4, key_len - 4, clamped)) {
+                           overflow = true;
+                           return false;
+                       }
+                       return true;
+                   });
+        if (!overflow) {
+            if (g_boost_map.entry_count == 0) return 0;
+            uint32_t hits = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t weight = 0;
+                if (!g_boost_map.find(list[i].text, list[i].len, &weight))
+                    continue;
+                list[i].score += g_hotword_boost + weight;
+                if (!list[i].comment) list[i].comment = "热词";
+                ++hits;
+            }
+            return hits;
+        }
+    }
     uint32_t hits = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (list[i].len == 0 || list[i].len >= kMaxKey) continue;

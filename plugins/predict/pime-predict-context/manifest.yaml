@@ -1,6 +1,6 @@
 description: 预测：用户二元组、接续表、三字搭配、字符搭配、末字续字五档联想
 id: pime-predict-context
-version: 1.3.0
+version: 1.3.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

@@ -239,6 +239,31 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     return w.ok() ? PIME_OK : PIME_BUFFER_TOO_SMALL;
 }
 
+Model g_cached_models[kMaxModels];
+uint32_t g_cached_model_count = 0;
+bool g_models_state_ready = false;
+alignas(8) uint8_t g_steady_out[4096];
+uint32_t g_steady_out_len = 0;
+
+void refresh_steady_models() {
+    g_steady_out_len = 0;
+    uint32_t len = 0;
+    if (respond(g_steady_out, sizeof(g_steady_out), &len, g_cached_models,
+                g_cached_model_count, nullptr, 0, "", 0) == PIME_OK) {
+        g_steady_out_len = len;
+    }
+}
+
+void ensure_models_state() {
+    if (g_models_state_ready) return;
+    g_cached_model_count = load_models(g_cached_models);
+    for (uint32_t i = 0; i < g_cached_model_count; ++i) {
+        load_state(&g_cached_models[i]);
+    }
+    refresh_steady_models();
+    g_models_state_ready = true;
+}
+
 }  // namespace
 
 extern "C" {
@@ -246,6 +271,8 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
     g_disabled_len = 0;
+    g_models_state_ready = false;
+    g_steady_out_len = 0;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -270,65 +297,78 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
-    Model models[kMaxModels];
-    const uint32_t count = load_models(models);
-    for (uint32_t i = 0; i < count; ++i) load_state(&models[i]);
-
-    const char* changed = nullptr;
-    uint32_t changed_len = 0;
-    const char* status = "";
-    uint32_t status_len = 0;
+    ensure_models_state();
 
     const char* type = nullptr;
     uint32_t type_len = 0;
-    if (g_enabled && frame.event.text("type", &type, &type_len)) {
+    if (g_enabled && frame.event.text("type", &type, &type_len) &&
+        (text_equal(type, type_len, "model.enable") ||
+         text_equal(type, type_len, "model.verify"))) {
+        const char* changed = nullptr;
+        uint32_t changed_len = 0;
+        const char* status = "";
+        uint32_t status_len = 0;
         const char* id = nullptr;
         uint32_t id_len = 0;
-        if ((text_equal(type, type_len, "model.enable") ||
-             text_equal(type, type_len, "model.verify")) &&
-            frame.event.text("id", &id, &id_len)) {
-            for (uint32_t i = 0; i < count; ++i) {
-                if (models[i].id_len != id_len ||
-                    !Frame::equal(models[i].id, models[i].id_len, id, id_len))
+        if (frame.event.text("id", &id, &id_len)) {
+            for (uint32_t i = 0; i < g_cached_model_count; ++i) {
+                if (g_cached_models[i].id_len != id_len ||
+                    !Frame::equal(g_cached_models[i].id,
+                                  g_cached_models[i].id_len, id, id_len))
                     continue;
                 changed = id;
                 changed_len = id_len;
                 if (text_equal(type, type_len, "model.enable")) {
                     bool enabled = true;
                     frame.event.boolean("enabled", &enabled);
-                    models[i].enabled = enabled;
+                    g_cached_models[i].enabled = enabled;
                     status = enabled ? "enabled" : "disabled";
                     status_len = enabled ? 7 : 8;
                 } else {
                     const char* hash = nullptr;
                     uint32_t hash_len = 0;
                     if (frame.event.text("hash", &hash, &hash_len)) {
-                        models[i].verified = true;
-                        models[i].mismatch =
-                            hash_len != models[i].hash_len ||
-                            !Frame::equal(hash, hash_len, models[i].hash,
-                                          hash_len);
-                        status = models[i].mismatch ? "mismatch" : "ok";
-                        status_len = models[i].mismatch ? 8 : 2;
+                        g_cached_models[i].verified = true;
+                        g_cached_models[i].mismatch =
+                            hash_len != g_cached_models[i].hash_len ||
+                            !Frame::equal(hash, hash_len,
+                                          g_cached_models[i].hash, hash_len);
+                        status = g_cached_models[i].mismatch ? "mismatch" : "ok";
+                        status_len = g_cached_models[i].mismatch ? 8 : 2;
                     }
                 }
-                save_state(models[i]);
+                save_state(g_cached_models[i]);
+                load_state(&g_cached_models[i]);
+                refresh_steady_models();
                 break;
             }
         }
+        return respond(out, cap, out_len, g_cached_models, g_cached_model_count,
+                       changed, changed_len, status, status_len);
     }
 
-    return respond(out, cap, out_len, models, count, changed, changed_len,
-                   status, status_len);
+    if (g_steady_out_len > 0) {
+        *out_len = g_steady_out_len;
+        if (g_steady_out_len > cap) return PIME_BUFFER_TOO_SMALL;
+        __builtin_memcpy(out, g_steady_out, g_steady_out_len);
+        return PIME_OK;
+    }
+    return respond(out, cap, out_len, g_cached_models, g_cached_model_count,
+                   nullptr, 0, "", 0);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
                                       uint32_t cap, uint32_t* out_len) {
     if (!out_len) return PIME_INVALID;
-    Model models[kMaxModels];
-    const uint32_t count = load_models(models);
-    for (uint32_t i = 0; i < count; ++i) load_state(&models[i]);
-    return respond(out, cap, out_len, models, count, nullptr, 0, "", 0);
+    ensure_models_state();
+    if (g_steady_out_len > 0) {
+        *out_len = g_steady_out_len;
+        if (g_steady_out_len > cap) return PIME_BUFFER_TOO_SMALL;
+        __builtin_memcpy(out, g_steady_out, g_steady_out_len);
+        return PIME_OK;
+    }
+    return respond(out, cap, out_len, g_cached_models, g_cached_model_count,
+                   nullptr, 0, "", 0);
 }
 
 PIME_EXPORT void pime_shutdown(void) {
@@ -336,6 +376,8 @@ PIME_EXPORT void pime_shutdown(void) {
     g_asset_len = 0;
     g_enabled = true;
     g_disabled_len = 0;
+    g_models_state_ready = false;
+    g_steady_out_len = 0;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

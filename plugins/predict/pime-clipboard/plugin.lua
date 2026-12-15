@@ -357,6 +357,7 @@ local function invalidate_entry(entry)
   entry._poly = nil
   entry._label_on = nil
   entry._label_off = nil
+  entry._json = nil
 end
 
 local function entry_from_fields(fields)
@@ -502,10 +503,9 @@ local function load()
   return history
 end
 
-local function save(history)
-  local out = {}
-  for _, entry in ipairs(history) do
-    out[#out + 1] = {
+local function entry_json(entry)
+  if not entry._json then
+    entry._json = pime.json.encode({
       id = entry.id, kind = entry.kind, sub = entry.sub,
       text = entry.text, preview = entry.preview,
       text_file = entry.text_file, html_file = entry.html_file,
@@ -517,9 +517,17 @@ local function save(history)
       img_w = entry.img_w, img_h = entry.img_h, file_count = entry.file_count,
       time = entry.time, bytes = entry.bytes, use = entry.use,
       pinned = entry.pinned,
-    }
+    })
   end
-  local encoded = pime.json.encode(out)
+  return entry._json
+end
+
+local function save(history)
+  local parts = {}
+  for i = 1, #history do
+    parts[i] = entry_json(history[i])
+  end
+  local encoded = "[" .. table.concat(parts, ",") .. "]"
   cached_raw = encoded
   cached_history = history
   pime.store.set(KEY, encoded)

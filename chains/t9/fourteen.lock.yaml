@@ -7,17 +7,17 @@ chain: fourteen
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.0
-  code_hash: sha256:e04c4788853ec1ac131803776588772d7f635b27c7b70b9b7fb747c89333ed56
+  version: 1.4.1
+  code_hash: sha256:5380bf62abfd6bd65caad76778b5014ba8150a30959521ce963fe2aac92e762a
 - id: pime-t9-parse
-  version: 1.0.2
-  code_hash: sha256:8736514002bbcd8b566e85e4bf47f50fb5a7b8d62ae02cef83d711af7e2b891e
+  version: 1.0.3
+  code_hash: sha256:23a805d0b0aa00b380dbf0472f5cc453d789109874ef2e2f905c282385cc84d0
 - id: pime-t9-translate
-  version: 1.0.1
-  code_hash: sha256:11bbab74e4a1081d0a422b5bd771e7911476ee049387647de933c451272c8f86
+  version: 1.0.2
+  code_hash: sha256:e8643961e05387c3fc7ada134db366dd037d858eb96a47b3cc9e25f9d3f054a3
 - id: pime-candidates-format
-  version: 1.6.0
-  code_hash: sha256:585f53b6011d5761a0cc3066b54b91216f55f83f56c9a427a2579526e82c19b6
+  version: 1.7.1
+  code_hash: sha256:d2d13af4974a162c927d1c6d1f3a0795eac9da3df2d49c6322a1fb80499a96be
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

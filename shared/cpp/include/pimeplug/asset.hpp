@@ -165,7 +165,7 @@ inline bool asset_read(AssetHandle handle, uint32_t offset, uint32_t len,
     uint64_t n = 0;
     if (!read_head(&p, result.e, &major, &n)) return false;
     if (n > static_cast<uint64_t>(result.e - p)) return false;
-    for (uint64_t i = 0; i < n; ++i) out[i] = p[i];
+    if (n > 0) __builtin_memmove(out, p, static_cast<size_t>(n));
     if (out_len) *out_len = static_cast<uint32_t>(n);
     return true;
 }

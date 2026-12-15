@@ -21,14 +21,20 @@ extern "C" {
 __attribute__((weak)) void* memset(void* dst, int value, __SIZE_TYPE__ n) {
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char byte = static_cast<unsigned char>(value);
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) out[i] = byte;
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+        out[i] = byte;
+        asm volatile("" ::: "memory");
+    }
     return dst;
 }
 
 __attribute__((weak)) void* memcpy(void* dst, const void* src, __SIZE_TYPE__ n) {
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char* in = static_cast<const unsigned char*>(src);
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) out[i] = in[i];
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+        out[i] = in[i];
+        asm volatile("" ::: "memory");
+    }
     return dst;
 }
 
@@ -36,11 +42,26 @@ __attribute__((weak)) void* memmove(void* dst, const void* src, __SIZE_TYPE__ n)
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char* in = static_cast<const unsigned char*>(src);
     if (out < in) {
-        for (__SIZE_TYPE__ i = 0; i < n; ++i) out[i] = in[i];
+        for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+            out[i] = in[i];
+            asm volatile("" ::: "memory");
+        }
     } else if (out > in) {
-        for (__SIZE_TYPE__ i = n; i > 0; --i) out[i - 1] = in[i - 1];
+        for (__SIZE_TYPE__ i = n; i > 0; --i) {
+            out[i - 1] = in[i - 1];
+            asm volatile("" ::: "memory");
+        }
     }
     return dst;
+}
+
+__attribute__((weak)) int memcmp(const void* lhs, const void* rhs, __SIZE_TYPE__ n) {
+    const unsigned char* a = static_cast<const unsigned char*>(lhs);
+    const unsigned char* b = static_cast<const unsigned char*>(rhs);
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
 }
 
 }  // extern "C"

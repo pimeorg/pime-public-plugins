@@ -1,6 +1,6 @@
 description: 服务：个人资料跨设备合并（Lamport 版本）
 id: pime-personal-merge
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

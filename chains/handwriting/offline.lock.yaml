@@ -7,11 +7,11 @@ chain: offline
 core: 1.0.0
 plugins:
 - id: pime-handwriting-ncnn
-  version: 1.1.0
-  code_hash: sha256:5052af230cab7e7a6a2a0a8049b97c5b0ca26f4ab4c0cc5884c61622d7d68faf
+  version: 1.1.1
+  code_hash: sha256:f91d6cc6a42fa25ab40040cb3d819b87d42cc6bebf2f116ea65dfd5ef601dc78
 - id: pime-candidates-format
-  version: 1.6.0
-  code_hash: sha256:585f53b6011d5761a0cc3066b54b91216f55f83f56c9a427a2579526e82c19b6
+  version: 1.7.1
+  code_hash: sha256:d2d13af4974a162c927d1c6d1f3a0795eac9da3df2d49c6322a1fb80499a96be
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

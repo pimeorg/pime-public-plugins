@@ -1,6 +1,6 @@
 description: 拆字查字与字形筛选：u 模式部件码、反引号同组字
 id: pime-shape-translate
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

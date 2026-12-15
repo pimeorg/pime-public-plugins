@@ -1,6 +1,6 @@
 description: 通用重排：按分数降序、过滤低分、截断
 id: pime-rank-default
-version: 1.0.0
+version: 1.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

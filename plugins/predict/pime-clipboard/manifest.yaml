@@ -1,6 +1,6 @@
 description: 预测：记录剪贴板历史（文本/富文本/图片/文件/OCR），快捷键呼出面板并支持拼音首字母检索
 id: pime-clipboard
-version: 2.2.1
+version: 2.2.2
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1

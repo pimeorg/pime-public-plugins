@@ -141,8 +141,8 @@ void shape_lookup(const char* code, uint32_t code_len, Item* items,
         }
         if (key_len > code_len &&
             Frame::equal(line, code_len, code, code_len)) {
-            char comment[16];
-            Buffer c(comment, sizeof(comment));
+            char comment[16] = {};
+            Buffer c(comment, sizeof(comment) - 1);
             c.append("补全");
             c.append(line + code_len, key_len - code_len);
             const uint32_t remaining = key_len - code_len;

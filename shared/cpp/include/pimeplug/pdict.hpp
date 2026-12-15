@@ -49,11 +49,8 @@ inline uint64_t rd_u64(const uint8_t* p) {
 inline int32_t cmp_bytes(const char* a, uint32_t alen,
                          const char* b, uint32_t blen) {
     const uint32_t n = alen < blen ? alen : blen;
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint8_t ca = static_cast<uint8_t>(a[i]);
-        const uint8_t cb = static_cast<uint8_t>(b[i]);
-        if (ca != cb) return ca < cb ? -1 : 1;
-    }
+    const int r = n ? __builtin_memcmp(a, b, n) : 0;
+    if (r != 0) return r < 0 ? -1 : 1;
     if (alen == blen) return 0;
     return alen < blen ? -1 : 1;
 }
@@ -61,10 +58,7 @@ inline int32_t cmp_bytes(const char* a, uint32_t alen,
 inline bool starts_with(const char* s, uint32_t slen,
                         const char* prefix, uint32_t plen) {
     if (slen < plen) return false;
-    for (uint32_t i = 0; i < plen; ++i) {
-        if (s[i] != prefix[i]) return false;
-    }
-    return true;
+    return plen == 0 || __builtin_memcmp(s, prefix, plen) == 0;
 }
 
 inline uint64_t fnv1a_pair64(const char* w1, uint32_t len1,
@@ -90,7 +84,7 @@ inline uint64_t fnv1a_pair64(const char* w1, uint32_t len1,
 template <uint32_t kSlots>
 class PageCache {
 public:
-    static constexpr uint32_t kWays = 4;
+    static constexpr uint32_t kWays = 8;
     static constexpr uint32_t kSets = kSlots / kWays;
 
     void clear() {
@@ -302,6 +296,56 @@ public:
             if (past) break;
             ++block;
         }
+    }
+
+    template <uint32_t kSlots>
+    bool has_prefix(PageCache<kSlots>& cache, const char* prefix,
+                    uint32_t prefix_len) const {
+        bool found = false;
+        lookup_prefix(cache, prefix, prefix_len, 1,
+                      [&](const char*, uint32_t, const char*, uint32_t, int32_t) {
+                          found = true;
+                      });
+        return found;
+    }
+
+    /* Visits all exact matches (`ek == key`) and returns true iff at least one
+     * multi-syllable child entry (`key + " " + ...`) exists in this PDict, in
+     * a single primary-index binary search. */
+    template <uint32_t kSlots, class F>
+    bool lookup_exact_and_child(PageCache<kSlots>& cache, const char* key,
+                                uint32_t key_len, F&& fn) const {
+        if (!valid() || prim_blocks_ == 0 || key_len == 0 || key_len > 63)
+            return false;
+        uint32_t block = find_primary_block(cache, key, key_len);
+        while (block < prim_blocks_) {
+            uint32_t len = 0;
+            const uint8_t* page =
+                cache.get(handle_, prim_data_off_ + block * pdict_detail::kPageSize, &len);
+            if (!page || len < 4) break;
+            const uint16_t count = pdict_detail::rd_u16(page);
+            uint32_t pos = 4;
+            for (uint16_t i = 0; i < count; ++i) {
+                if (pos + 6 > len) break;
+                const uint8_t klen = page[pos];
+                const uint8_t tlen = page[pos + 1];
+                const int32_t freq = pdict_detail::rd_i32(page + pos + 2);
+                pos += 6;
+                if (pos + klen + tlen > len) break;
+                const char* ek = reinterpret_cast<const char*>(page + pos);
+                const char* et = reinterpret_cast<const char*>(page + pos + klen);
+                pos += klen + tlen;
+                const int32_t cmp = pdict_detail::cmp_bytes(ek, klen, key, key_len);
+                if (cmp < 0) continue;
+                if (cmp > 0) {
+                    return klen > key_len && ek[key_len] == ' ' &&
+                           pdict_detail::starts_with(ek, klen, key, key_len);
+                }
+                fn(ek, klen, et, tlen, freq);
+            }
+            ++block;
+        }
+        return false;
     }
 
     /* Visits up to `max_hits` multi-syllable entries whose initials == `init`. */

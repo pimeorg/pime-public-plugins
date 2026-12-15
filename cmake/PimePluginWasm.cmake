@@ -16,7 +16,8 @@ endfunction()
 # these link options keep it freestanding and deterministic.
 function(pime_wasm_configure_target target)
     target_compile_options(${target} PRIVATE
-        -O2 -fno-exceptions -fno-rtti -fvisibility=hidden
+        -O3 -DNDEBUG -mbulk-memory -mtail-call
+        -fno-exceptions -fno-rtti -fvisibility=hidden
         -Wall -Wextra)
     target_link_options(${target} PRIVATE
         -nostdlib
