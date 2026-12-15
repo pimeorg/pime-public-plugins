@@ -23,7 +23,7 @@
 | `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.4.0 | 默认键位：把控制键映射为链内动作，文本键放行 |
 | `preprocess` | `pime-keymap-default` | `pime-punctuation-zh` | wasm | 2.3.0 | 中文标点：按光标上下文决定全角/半角，引号样式可配置 |
 | `preprocess` | `pime-keymap-default` | `pime-shuangpin-standard` | wasm | 1.1.2 | 双拼四方案（小鹤/自然码/微软/搜狗）：两键合成音节 |
-| `rank` | `pime-pinyin-translate` | `pime-pinyin-rank` | wasm | 1.5.0 | 拼音候选重排：短词加权后按分数降序 |
+| `rank` | `pime-pinyin-translate` | `pime-pinyin-rank` | wasm | 1.5.1 | 拼音候选重排：短词加权后按分数降序 |
 | `rank` | `pime-wubi-translate` | `pime-rank-default` | wasm | 1.0.0 | 通用重排：按分数降序、过滤低分、截断 |
 | `recognize` | — | `pime-asr-funasr` | lua | 1.0.0 | 语音识别：阿里百炼 FunASR 实时流式识别（DashScope WebSocket） |
 | `recognize` | — | `pime-asr-tencent` | lua | 1.0.0 | 语音识别：腾讯云实时语音识别 V2（WebSocket） |

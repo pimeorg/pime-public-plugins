@@ -1,6 +1,6 @@
 # pime-public-plugin 进度
 
-## 拼音纠错能力全链路优化（parse 1.7.0 / translate 1.8.0 / rank 1.5.0 / english-translate 1.2.0）
+## 拼音纠错能力全链路优化（parse 1.7.0 / translate 1.8.0 / rank 1.5.1 / english-translate 1.2.0）
 
 - **问题根因与修复**：解决 `pime-pinyin-parse` 贪婪切分陷阱与 `common_prefix` 提前决胜导致的音节内纠错失效，补齐跨音节边界邻换、3+ 段尾音节合并纠错（`nihap`→`nihao`、`mingtiam`→`mingtian`）及合法音节串软纠错（`zhonggou`→`zhongguo`、`pengyuo`→`pengyou`、`shuruga`→`shurufa`）；在 `pime-pinyin-translate` 构建 256K 槽位整词精确哈希索引实现 O(1) 软纠错探针、单键多敲半内聚补偿与主次候选保底融合，并输出 `corrected_raw`；在 `pime-pinyin-rank` 增加 `纠错` 角标并将纠错提交学习归口到规范读音；在 `pime-english-translate` 避免非精确英文前缀补全（如 `wishing`、`Saunders`）抢占纠错中文首位。
 - **验证与打包**：全量原生插件测试、性能基准、WASM 方案包、链锁及 `pime-win` 桌面端到端按键上屏回归均通过。

@@ -9,7 +9,7 @@
 
 - [x] `pime-pinyin-parse` 1.7.0：修复 `common_prefix` 提前决胜压制音节内纠错的排序缺陷（改为按编辑次数 → 音节数 → 音韵/物理编辑权重 → 前缀保留排序，并扩充次优候选输出）；新增跨音节交界颠倒纠正（如 `zemneyang` → `zenmeyang`）、尾部断音节合并纠正（如 `nihap` → `nihao`、`mingtiam` → `mingtian`、`shenem` → `shenme`）及合法音节软纠错候选（`soft_corrections`，覆盖 `zhonggou`、`pengyuo`、`biejing`、`nihaoo`、`shuruga` 等）
 - [x] `pime-pinyin-translate` 1.8.0：新增去空格整词精确哈希索引（`g_exact_word_hash`），区分完整音节下的精确整词与前缀拉伸匹配；接入 `soft_corrections` O(1) 整词裁决与单字母冗余删除补偿；实现「纠错候选 + 字面候选」混排兜底并输出 `corrected_raw`
-- [x] `pime-pinyin-rank` 1.5.0 与 `pime-english-translate` 1.2.0：为纠错代表候选标注「纠错」提示，按 `corrected_raw` 召回和记录学习词频以避免错拼污染用户词库；中英混输在拼音纠错命中且输入非完整英文词时保留中文首位（避免 `wishi`、`dain`、`saun` 被英文前缀补全抢占）
+- [x] `pime-pinyin-rank` 1.5.1 与 `pime-english-translate` 1.2.0：为纠错代表候选标注「纠错」提示，按 `corrected_raw` 召回和记录学习词频以避免错拼污染用户词库；中英混输在拼音纠错命中且输入非完整英文词时保留中文首位（避免 `wishi`、`dain`、`saun` 被英文前缀补全抢占）
 - [x] 更新 6 个 Windows 方案包版本钉、重生成 3 条链锁（`default` / `shuangpin` / `latin`）、补齐各插件回归用例与真实错拼基准验证，完成 WASM 方案重打包、`pime-win` 构建测试与文档同步
 
 ## 本轮：Windows 剪贴板功能、性能与 UI/UX 全面升级（2026-12-15）
