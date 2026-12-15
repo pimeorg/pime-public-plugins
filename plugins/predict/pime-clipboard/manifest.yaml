@@ -1,6 +1,6 @@
 description: 预测：记录剪贴板历史（文本/富文本/图片/文件/OCR），快捷键呼出面板并支持拼音首字母检索
 id: pime-clipboard
-version: 2.1.0
+version: 2.2.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -40,7 +40,7 @@ settings:
   - { key: excluded_apps, type: string, default: "", label: 排除应用, description: 每行一个进程名或完整路径；来自这些应用的复制不记录, scope: general, order: 102 }
   - { key: source_app, type: bool, default: true, label: 显示来源应用, description: 在条目上显示复制来源程序, scope: general, order: 103 }
   - { key: move_to_top, type: bool, default: true, label: 复用后置顶, description: 再次粘贴某条旧记录时移到最上面, scope: general, order: 104 }
-  - { key: click_behavior, type: enum, default: copy_single_paste_double, values: [copy_single_paste_double, paste_single, copy_double, copy_single], value_labels: [单击复制/双击粘贴, 单击直接粘贴, 仅双击复制, 仅单击复制], label: 条目点击, description: 鼠标单/双击时的复制与粘贴行为，Shift 强制纯文本, scope: general, order: 105 }
+  - { key: click_behavior, type: enum, default: paste_single, values: [paste_single, copy_single_paste_double, copy_double, copy_single], value_labels: [单击直接粘贴, 单击复制/双击粘贴, 仅双击复制, 仅单击复制], label: 条目点击, description: 鼠标单/双击时的复制与粘贴行为，Shift 强制纯文本, scope: general, order: 105 }
   - { key: density, type: enum, default: standard, values: [compact, standard, relaxed], value_labels: [紧凑单行, 标准双行, 舒展四行], label: 列表密度, description: 每条记录的预览行数与行高, scope: general, order: 106 }
   - { key: tabs_images, type: bool, default: true, label: 显示图片页签, description: 关闭后图片仍会记录，只是不单独分类, scope: general, order: 107 }
   - { key: tabs_links, type: bool, default: true, label: 显示链接页签, description: 关闭后链接并入文本分类, scope: general, order: 108 }

@@ -10,5 +10,5 @@ plugins:
   - { id: pime-keymap-default, version: 1.4.0 }
   - { id: pime-english-parse, version: 1.0.1 }
   - { id: pime-english-translate, version: 1.2.1 }
-  - { id: pime-clipboard, version: 2.1.0 }
+  - { id: pime-clipboard, version: 2.2.0 }
   - { id: pime-candidates-format, version: 1.7.0 }
