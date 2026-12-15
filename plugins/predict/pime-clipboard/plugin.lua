@@ -802,7 +802,7 @@ end
 local function kind_of(entry)
   if entry.kind == "image" then return "image" end
   if entry.kind == "files" then return "files" end
-  if entry.sub == "url" then return "url" end
+  if entry.sub == "url" and settings.tabs_links ~= false then return "url" end
   if entry.kind == "rich" then return "text" end
   return "text"
 end
@@ -957,10 +957,18 @@ local function apply_command(state, fields)
       local probe = text ~= "" and text or entry.preview
       entry.sub = (fields.sub and fields.sub ~= "") and fields.sub or classify_text(probe)
       if entry.sub == "url" then
-        entry.url = (probe:match("^%s*(.-)%s*$") or probe)
+        local next_url = (probe:match("^%s*(.-)%s*$") or probe)
+        if next_url ~= entry.url then entry.url_title = "" end
+        entry.url = next_url
+        entry.color = ""
       elseif entry.sub == "color" then
-        entry.color = (probe:match("^%s*(.-)%s*$") or probe)
+        entry.url = ""
+        entry.url_title = ""
+        entry.color = (fields.color and fields.color ~= "") and fields.color
+                      or (probe:match("^%s*(.-)%s*$") or probe)
       else
+        entry.url = ""
+        entry.url_title = ""
         entry.color = ""
       end
       entry.secret = is_secret(probe)
