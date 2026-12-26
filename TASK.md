@@ -1,5 +1,17 @@
 # TASK
 
+## 本轮：共享 SDK 与热路径插件极限低延迟优化（2026-12-27）
+
+环境：Windows 11 / MSVC + Ninja / MinGW Release / NDK WASM / pime-core + pime-public-plugin + pime-win。
+需求：用户反馈项目延迟过高，要求极限优化内核及其插件，使其在保持 100% 行为与排序等价的前提下几乎无性能损失。
+
+> 开工前检查：上一轮「全链路拼音纠错能力深度优化」4 项任务已全部勾选；历史遗留「直配候选按预算排序」（4 项）与「CI 接入」（1 项）保持原状，本轮未改动。
+
+- [x] 共享 SDK (`shared/cpp/include/pimeplug/`)：8 字节宽 `memory.hpp` 拷贝、非递归 `skip_value()` 与 `MapView::Cursor` / `Frame::workspace_value()` 增量缓存及内联 `Frame::equal()`、`envelope_ok_fast()` + 零额外拷贝 `asset_read_view()`、4 路带 MRU `PageCache` + 懒建二级稀疏 `PDictTopIndex` + `lookup_initials_and_child()` 早停 + 4096 槽 `WordLm` 缓存 + 内联 `cmp_bytes()`、O(1) 2048 槽打包 `pinyin.hpp` 音节/前缀哈希表
+- [x] `pime-pinyin-translate` 1.10.2：单遍字典加载、`__builtin_clz` `log2_score` 与 O(1) `last_codepoint`、零排序 O(1) `(syl0, syl1)` 连续区间哈希 `g_pair2_hash` + 按位置 `PosSylMatch` 缓存、O(1) `fuzzy_syllable_prefix` 查表与 `direct_entry_score` 哈希查询、修复纠错试算清空边缓存缺陷并复用胜出纠错格、束搜索上界剪枝与增量前缀检查点 `g_beam_ckpt` 复用、`lookup_initials_and_child` 早停、前缀候选缓存 `g_pcache` 与上下文 LM 懒加载；4 组基准 (`legacy`/`mixed`/`short`/`corrections`) 全部 `outputs_identical=true`
+- [x] 高频链路插件优化：`pime-english-translate` 1.2.3（加载期索引 + 二分前缀查找）、`pime-clipboard` 2.2.3（去掉 `remember()` 同步 `store.flush()`、空闲快路径、缓存复用）、`pime-pinyin-rank` 1.6.2（单遍解析候选、常驻写通 store 缓存与存在性探测、有序快路径）、`pime-learn-user-dict` 1.2.2、`pime-candidates-format` 1.7.2、`pime-app-mode` 1.0.4、`pime-emoji-suggest` 1.0.2、`pime-predict-context` 1.3.2、`pime-shape-translate` 1.0.2
+- [x] 版本与发布纪律：bump 全部 32 个受影响插件（31 个 WASM + `pime-clipboard`）的 `manifest.yaml` 与 `CHANGELOG.md`，更新 8 个 `schemes/win/*/scheme.yaml` 版本钉，重生成 11 条链锁并更新 `plugins/README.md`；native 361/361、`check_plugins` 0 error、`conformance` ok、WASM `pime_schemes` 与 `pime-win` 7/7 测试及全项目基准全部通过（短词输入 9.55×、错拼纠错 10.28×、51 键长句 12.06×、4096 浏览 18.45×、剪贴板 14.80×）
+
 ## 本轮：全链路拼音纠错能力深度优化（2026-12-15）
 
 环境：Windows 11 / MSVC + Ninja / MinGW Release / NDK WASM / pime-core + pime-public-plugin + pime-win。

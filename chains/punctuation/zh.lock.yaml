@@ -7,8 +7,8 @@ chain: zh
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.1
-  code_hash: sha256:5380bf62abfd6bd65caad76778b5014ba8150a30959521ce963fe2aac92e762a
+  version: 1.4.2
+  code_hash: sha256:unbuilt
 - id: pime-punctuation-zh
-  version: 2.3.1
-  code_hash: sha256:d825d92c8ed33b10d27d3429bb3216239b2bc9e4b082aaf4d60ee1b3d2e6628e
+  version: 2.3.2
+  code_hash: sha256:unbuilt

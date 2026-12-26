@@ -37,6 +37,7 @@ local KEY = "history"
 local MAX_EMIT = 200
 local cached_raw = nil
 local cached_history = nil
+local IDLE_REPLY = { state = {}, workspace = {}, handled = false, commands = {} }
 
 -- ---- CJK pinyin initials table (U+4E00..U+9FA5) ---------------------------
 
@@ -443,13 +444,13 @@ end
 -- ---- store with coherent in-memory cache ----------------------------------
 
 local function load()
+  if cached_history ~= nil then
+    return cached_history
+  end
   local raw = pime.store.get(KEY)
   if type(raw) ~= "string" or raw == "" then
     cached_raw = ""
     cached_history = {}
-    return cached_history
-  end
-  if raw == cached_raw and cached_history ~= nil then
     return cached_history
   end
   local decoded = pime.json.decode(raw)
@@ -531,7 +532,6 @@ local function save(history)
   cached_raw = encoded
   cached_history = history
   pime.store.set(KEY, encoded)
-  pime.store.flush()
 end
 
 -- ---- classification & secret handling -------------------------------------
@@ -735,7 +735,9 @@ end
 -- ---- history mutation -----------------------------------------------------
 
 local function now_ms()
-  local ok, value = pcall(function() return pime.time.wall_ms() end)
+  local time_api = pime.time
+  if not time_api or not time_api.wall_ms then return 0 end
+  local ok, value = pcall(time_api.wall_ms)
   if ok and type(value) == "number" then return math.floor(value) end
   return 0
 end
@@ -743,19 +745,25 @@ end
 local function prune(history)
   local now = now_ms()
   local retention_ms = settings.retention_days * 86400000
-  local kept = {}
+  local write = 1
   local unpinned = 0
-  for _, entry in ipairs(history) do
+  for i = 1, #history do
+    local entry = history[i]
     local expired = retention_ms > 0 and entry.time > 0 and
                     now > entry.time and now - entry.time > retention_ms
     if entry.pinned then
-      kept[#kept + 1] = entry
+      history[write] = entry
+      write = write + 1
     elseif not expired and unpinned < settings.max_items then
-      kept[#kept + 1] = entry
+      history[write] = entry
+      write = write + 1
       unpinned = unpinned + 1
     end
   end
-  return kept
+  for i = write, #history do
+    history[i] = nil
+  end
+  return history
 end
 
 local function remember(fields)
@@ -780,21 +788,20 @@ local function remember(fields)
   end
 
   local history = load()
-  local kept = {}
-  for _, old in ipairs(history) do
+  for i = #history, 1, -1 do
+    local old = history[i]
     if old.id == entry.id then
       entry.pinned = entry.pinned or old.pinned
       entry.note = old.note ~= "" and old.note or entry.note
       entry.url_title = old.url_title ~= "" and old.url_title or entry.url_title
       entry.ocr = (entry.ocr == "" and old.ocr and old.ocr ~= "") and old.ocr or entry.ocr
       entry.use = math.max(entry.use, old.use)
-    else
-      kept[#kept + 1] = old
+      table.remove(history, i)
     end
   end
-  table.insert(kept, 1, entry)
-  kept = prune(kept)
-  save(kept)
+  table.insert(history, 1, entry)
+  prune(history)
+  save(history)
 end
 
 local function find_entry(history, id)
@@ -1052,6 +1059,8 @@ end
 -- ---- plugin entry points --------------------------------------------------
 
 function pime.init(config)
+  cached_raw = nil
+  cached_history = nil
   local s = config and config.settings
   if type(s) ~= "table" then return end
   if type(s.enabled) == "boolean" then settings.enabled = s.enabled end
@@ -1091,10 +1100,13 @@ function pime.init(config)
 end
 
 function pime.process(input)
-  local state = input.state
-  if type(state) ~= "table" then state = {} end
   local event = input.event
-  if type(event) ~= "table" then return empty(state) end
+  if type(event) ~= "table" then return IDLE_REPLY end
+  local state = input.state
+  if event.type ~= "clipboard" and (type(state) ~= "table" or not state.open) then
+    return IDLE_REPLY
+  end
+  if type(state) ~= "table" then state = {} end
   if state.filter == nil then state.filter = 0 end
   if state.query == nil then state.query = "" end
 
@@ -1230,9 +1242,11 @@ end
 
 function pime.on_event(input)
   local state = input and input.state
-  if type(state) ~= "table" then state = {} end
+  if type(state) ~= "table" or not state.open then return IDLE_REPLY end
   return empty(state)
 end
 
 function pime.shutdown()
+  cached_raw = nil
+  cached_history = nil
 end

@@ -7,17 +7,17 @@ chain: latin
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.1
-  code_hash: sha256:5380bf62abfd6bd65caad76778b5014ba8150a30959521ce963fe2aac92e762a
+  version: 1.4.2
+  code_hash: sha256:unbuilt
 - id: pime-english-parse
-  version: 1.0.2
-  code_hash: sha256:0214f8f62a41e194d4c224e3f873f9f3cfe40cc8e1f4447eb47f0064a12eade5
+  version: 1.0.3
+  code_hash: sha256:unbuilt
 - id: pime-english-translate
-  version: 1.2.2
-  code_hash: sha256:6404d55e5cf9d4c69d3facf2ae443e20c034f867ec4b7e177af0bad32de0c55f
+  version: 1.2.3
+  code_hash: sha256:unbuilt
 - id: pime-candidates-format
-  version: 1.7.1
-  code_hash: sha256:d2d13af4974a162c927d1c6d1f3a0795eac9da3df2d49c6322a1fb80499a96be
+  version: 1.7.2
+  code_hash: sha256:unbuilt
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

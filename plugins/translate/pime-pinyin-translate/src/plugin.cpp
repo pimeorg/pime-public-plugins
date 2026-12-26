@@ -95,7 +95,9 @@ bool g_dict_loaded = false;
 
 PageCache<kPageCacheSlots> g_page_cache;
 PDict g_main_pdict;
+PDictTopIndex g_main_pdict_idx;
 bool g_main_pdict_loaded = false;
+int8_t g_syl_has_pdict_child[kMaxSyllableTypes];
 
 struct ExtDictSlot {
     PDict dict;
@@ -260,31 +262,112 @@ Entry g_entries[kMaxEntries];
 uint32_t g_entry_count = 0;
 uint32_t g_bucket_begin[28];
 
-constexpr uint32_t kPairCells = kMaxSyllableTypes * 27;
+constexpr uint32_t kPair2Slots = 131072; /* 2^17; ~39.5k pairs -> 30% load */
+constexpr uint32_t kMaxPosSyls = 80;
+
+uint8_t g_syl_canon0[kMaxSyllableTypes];
 uint16_t g_bucket_syls[27][kMaxSyllableTypes];
 uint16_t g_bucket_syl_count[27];
+uint16_t g_canon_syls[27][kMaxSyllableTypes];
+uint16_t g_canon_syl_count[27];
 uint32_t g_syl1_begin[kMaxSyllableTypes + 1];
 uint32_t g_syl1_idx[65536];
-uint32_t g_pair_begin[kPairCells + 1];
-uint32_t g_pair_idx[kMaxEntries];
+
+struct Pair2Slot {
+    uint32_t key;   /* 0 = empty; otherwise 0x80000000u | (syl0 << 16) | syl1 */
+    uint32_t begin; /* first entry index in g_entries */
+    uint32_t mid2;  /* exclusive end of 2-syllable entries (begin <= mid2 <= end) */
+    uint32_t end;   /* exclusive end of all (syl0, syl1) entries */
+};
+Pair2Slot g_pair2_hash[kPair2Slots];
 bool g_subindex_ready = false;
+bool g_pair2_ready = false;
+bool g_pair2_score_desc = false;
+
+struct PosSylMatch {
+    uint16_t syl_id;
+    uint8_t kn;
+    uint8_t ks[6];
+    int16_t k_costs[6];
+};
+PosSylMatch g_pos_matches[kMaxInputBytes][kMaxPosSyls];
+uint8_t g_pos_match_count[kMaxInputBytes];
+uint8_t g_pos_match_horizon[kMaxInputBytes];
+uint16_t g_pos_match_epoch[kMaxInputBytes] = {};
 
 uint8_t bucket_of(char c);
 
+inline uint32_t pair2_hash_slot(uint16_t syl0, uint16_t syl1) {
+    const uint32_t x = (static_cast<uint32_t>(syl0) << 10) | syl1;
+    return (((x ^ (x >> 9)) * 0x45d9f3bu) >> 15) & (kPair2Slots - 1u);
+}
+
+inline const Pair2Slot* find_pair2(uint16_t syl0, uint16_t syl1) {
+    const uint32_t want =
+        0x80000000u | (static_cast<uint32_t>(syl0) << 16) | syl1;
+    uint32_t slot = pair2_hash_slot(syl0, syl1);
+    for (uint32_t probe = 0; probe < kPair2Slots; ++probe) {
+        const Pair2Slot& sl = g_pair2_hash[slot];
+        if (sl.key == 0) return nullptr;
+        if (sl.key == want) return &sl;
+        slot = (slot + 1u) & (kPair2Slots - 1u);
+    }
+    return nullptr;
+}
+
+bool syl_text_less(uint16_t a_id, uint16_t b_id) {
+    const Syllable& a = g_syllable_types[a_id];
+    const Syllable& b = g_syllable_types[b_id];
+    const uint32_t n = a.len < b.len ? a.len : b.len;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (a.text[i] != b.text[i])
+            return static_cast<uint8_t>(a.text[i]) <
+                   static_cast<uint8_t>(b.text[i]);
+    }
+    return a.len < b.len;
+}
+
+void sort_syl_list(uint16_t* arr, uint32_t n) {
+    for (uint32_t i = 1; i < n; ++i) {
+        const uint16_t v = arr[i];
+        uint32_t j = i;
+        while (j > 0 && syl_text_less(v, arr[j - 1])) {
+            arr[j] = arr[j - 1];
+            --j;
+        }
+        arr[j] = v;
+    }
+}
+
 void build_subindices() {
     g_subindex_ready = false;
-    for (uint32_t b = 0; b < 27; ++b) g_bucket_syl_count[b] = 0;
+    g_pair2_ready = false;
+    g_pair2_score_desc = false;
+    for (uint32_t b = 0; b < 27; ++b) {
+        g_bucket_syl_count[b] = 0;
+        g_canon_syl_count[b] = 0;
+    }
     for (uint32_t s = 0; s < g_syllable_type_count; ++s) {
-        if (g_syllable_types[s].len == 0) continue;
-        const uint8_t b = bucket_of(g_syllable_types[s].text[0]);
+        if (g_syllable_types[s].len == 0) {
+            g_syl_canon0[s] = 26;
+            continue;
+        }
+        const char ch = g_syllable_types[s].text[0];
+        const uint8_t b = bucket_of(ch);
+        const uint8_t c = static_cast<uint8_t>(canon_letter_idx(ch));
+        g_syl_canon0[s] = c;
         if (b < 27) {
             g_bucket_syls[b][g_bucket_syl_count[b]++] = static_cast<uint16_t>(s);
         }
+        if (c < 27) {
+            g_canon_syls[c][g_canon_syl_count[c]++] = static_cast<uint16_t>(s);
+        }
+    }
+    for (uint32_t b = 0; b < 27; ++b) {
+        sort_syl_list(g_canon_syls[b], g_canon_syl_count[b]);
     }
 
     uint32_t s1_counts[kMaxSyllableTypes] = {};
-    for (uint32_t c = 0; c <= kPairCells; ++c) g_pair_begin[c] = 0;
-
     uint32_t s1_total = 0;
     for (uint32_t i = 0; i < g_entry_count; ++i) {
         const Entry& e = g_entries[i];
@@ -297,9 +380,6 @@ void build_subindices() {
             const uint16_t syl1 = e.syllable_id[1];
             if (syl1 >= g_syllable_type_count || g_syllable_types[syl1].len == 0)
                 return;
-            const uint32_t c1 = canon_letter_idx(g_syllable_types[syl1].text[0]);
-            const uint32_t cell = static_cast<uint32_t>(syl0) * 27u + c1;
-            ++g_pair_begin[cell + 1];
         }
     }
     if (s1_total > 65536) return;
@@ -312,28 +392,12 @@ void build_subindices() {
     }
     g_syl1_begin[kMaxSyllableTypes] = acc;
 
-    for (uint32_t c = 1; c <= kPairCells; ++c) {
-        g_pair_begin[c] += g_pair_begin[c - 1];
-    }
-
-    /* Reuse g_pair_idx end or a local cursor? kPairCells is 13824 -> 55 KB static
-     * cursor would fit, or shift g_pair_begin in-place and restore cleanly! */
     for (uint32_t i = 0; i < g_entry_count; ++i) {
         const Entry& e = g_entries[i];
-        const uint16_t syl0 = e.syllable_id[0];
         if (e.syllables == 1) {
-            g_syl1_idx[s1_counts[syl0]++] = i;
-        } else {
-            const uint16_t syl1 = e.syllable_id[1];
-            const uint32_t c1 = canon_letter_idx(g_syllable_types[syl1].text[0]);
-            const uint32_t cell = static_cast<uint32_t>(syl0) * 27u + c1;
-            g_pair_idx[g_pair_begin[cell]++] = i;
+            g_syl1_idx[s1_counts[e.syllable_id[0]]++] = i;
         }
     }
-    for (uint32_t c = kPairCells; c > 0; --c) {
-        g_pair_begin[c] = g_pair_begin[c - 1];
-    }
-    g_pair_begin[0] = 0;
 
     /* Sort each 1-syllable bucket by descending score, preserving original
      * dictionary index order on ties. */
@@ -351,7 +415,79 @@ void build_subindices() {
             g_syl1_idx[slot] = idx;
         }
     }
-    g_subindex_ready = true;
+
+    /* Single-pass O(N) hash index of contiguous (syl0, syl1) entry ranges
+     * directly inside g_entries[]. Shipped pinyin.dict is lexicographically
+     * sorted by key and descending by frequency within every key, so every
+     * (syl0, syl1) pair occupies one contiguous range [begin, mid2) of
+     * 2-syllable entries followed immediately by [mid2, end) of 3+-syllable
+     * entries — zero sorting and exact dictionary order preserved. */
+    for (uint32_t i = 0; i < kPair2Slots; ++i) g_pair2_hash[i].key = 0;
+    bool pair2_ok = true;
+    bool score_desc = true;
+    uint32_t active_key = 0;
+    uint32_t active_slot = 0;
+    for (uint32_t i = 0; i < g_entry_count; ++i) {
+        const Entry& e = g_entries[i];
+        if (e.syllables < 2) {
+            active_key = 0;
+            continue;
+        }
+        const uint16_t syl0 = e.syllable_id[0];
+        const uint16_t syl1 = e.syllable_id[1];
+        const uint32_t pkey =
+            0x80000000u | (static_cast<uint32_t>(syl0) << 16) | syl1;
+        if (pkey == active_key) {
+            Pair2Slot& sl = g_pair2_hash[active_slot];
+            if (e.syllables == 2) {
+                if (sl.end > sl.mid2) {
+                    pair2_ok = false;
+                    break;
+                }
+                if (i > sl.begin && e.score > g_entries[i - 1].score)
+                    score_desc = false;
+                sl.mid2 = i + 1;
+                sl.end = i + 1;
+            } else {
+                const Entry& prev = g_entries[i - 1];
+                if (prev.syllables == e.syllables &&
+                    prev.key_len == e.key_len &&
+                    Frame::equal(prev.key, e.key_len, e.key, e.key_len) &&
+                    e.score > prev.score) {
+                    score_desc = false;
+                }
+                sl.end = i + 1;
+            }
+        } else {
+            uint32_t slot = pair2_hash_slot(syl0, syl1);
+            bool inserted = false;
+            for (uint32_t probe = 0; probe < kPair2Slots; ++probe) {
+                Pair2Slot& sl = g_pair2_hash[slot];
+                if (sl.key == 0) {
+                    sl.key = pkey;
+                    sl.begin = i;
+                    sl.mid2 = e.syllables == 2 ? i + 1 : i;
+                    sl.end = i + 1;
+                    active_key = pkey;
+                    active_slot = slot;
+                    inserted = true;
+                    break;
+                }
+                if (sl.key == pkey) {
+                    /* Non-contiguous (syl0, syl1) run: fall back safely. */
+                    break;
+                }
+                slot = (slot + 1u) & (kPair2Slots - 1u);
+            }
+            if (!inserted) {
+                pair2_ok = false;
+                break;
+            }
+        }
+    }
+    g_pair2_ready = pair2_ok;
+    g_pair2_score_desc = pair2_ok && score_desc;
+    g_subindex_ready = pair2_ok;
 }
 
 /* Dominance memo for align(): at a fixed entry, syllable index and raw input
@@ -477,15 +613,10 @@ uint32_t g_cache_input_len = 0;
 bool g_cache_fuzzy = true;
 bool g_cache_ext_enabled = true;
 uint32_t g_cache_packs_hash = 0;
-bool g_edge_cache_valid[kMaxInputBytes];
+uint8_t g_edge_cache_state[kMaxInputBytes]; /* 0=invalid, 1=edges, 2=empty beam */
 uint8_t g_edge_cache_horizon[kMaxInputBytes];
 uint64_t g_edge_cache_cover[kMaxInputBytes];
 uint64_t g_edge_cache_breaks[kMaxInputBytes];
-
-void invalidate_edge_cache() {
-    g_cache_input_len = 0;
-    for (uint32_t i = 0; i < kMaxInputBytes; ++i) g_edge_cache_valid[i] = false;
-}
 
 Edge g_edges[kMaxInputBytes][kMaxSyllables + 1][kEdgesPerSpan];
 uint32_t g_edge_count[kMaxInputBytes][kMaxSyllables + 1];
@@ -503,6 +634,20 @@ struct Path {
 Path g_beam[kMaxInputBytes + 1][kBeam];
 uint32_t g_beam_count[kMaxInputBytes + 1];
 
+uint32_t g_beam_ckpt_i = 0;
+uint32_t g_beam_ckpt_max_pos = 0;
+uint32_t g_beam_ckpt_colloc_w = 0;
+uint32_t g_beam_ckpt_wlm_w = 0;
+Path g_beam_ckpt[kMaxInputBytes + 1][kBeam];
+uint32_t g_beam_ckpt_count[kMaxInputBytes + 1];
+
+void invalidate_edge_cache() {
+    g_cache_input_len = 0;
+    g_beam_ckpt_i = 0;
+    g_beam_ckpt_max_pos = 0;
+    for (uint32_t i = 0; i < kMaxInputBytes; ++i) g_edge_cache_state[i] = 0;
+}
+
 struct Candidate {
     char text[kPathBytes];
     uint32_t len;
@@ -517,9 +662,7 @@ Candidate g_lm_scratch[kMaxCandidates];
 
 uint32_t log2_score(uint32_t value) {
     if (value == 0) return 0;
-    uint32_t bits = 0;
-    uint32_t rest = value;
-    while (rest >>= 1) ++bits;
+    const uint32_t bits = 31u - static_cast<uint32_t>(__builtin_clz(value));
     if (bits == 0) return 0;
     const uint32_t base = 1u << bits;
     const uint32_t fraction = static_cast<uint32_t>(
@@ -538,16 +681,12 @@ uint32_t first_codepoint(const char* text, uint32_t len) {
 }
 
 uint32_t last_codepoint(const char* text, uint32_t len) {
-    uint32_t last = 0;
-    uint32_t i = 0;
-    while (i < len) {
-        uint32_t used = 0;
-        const uint32_t cp = utf8_decode(text + i, len - i, &used);
-        if (used == 0) return last;
-        last = cp;
-        i += used;
-    }
-    return last;
+    if (len == 0) return 0;
+    uint32_t start = len - 1;
+    while (start > 0 && (static_cast<uint8_t>(text[start]) & 0xc0u) == 0x80u)
+        --start;
+    uint32_t used = 0;
+    return utf8_decode(text + start, len - start, &used);
 }
 
 uint32_t collocation_slot(uint64_t key) {
@@ -1004,13 +1143,28 @@ void exact_walk(uint32_t start, uint32_t pos, uint32_t syllables, char* key,
                     has_child = true;
                 }
             } else if (key_len + 1 < 64) {
-                key[key_len] = ' ';
-                if (g_main_pdict.has_prefix(g_page_cache, key, key_len + 1)) {
-                    has_child = true;
+                const uint16_t sid = find_syllable_id(key, key_len);
+                if (sid != UINT16_MAX) {
+                    int8_t cached = g_syl_has_pdict_child[sid];
+                    if (cached == 0) {
+                        key[key_len] = ' ';
+                        cached = g_main_pdict.has_prefix(g_page_cache, key,
+                                                         key_len + 1)
+                                     ? 2
+                                     : 1;
+                        g_syl_has_pdict_child[sid] = cached;
+                    }
+                    if (cached == 2) has_child = true;
+                } else {
+                    key[key_len] = ' ';
+                    if (g_main_pdict.has_prefix(g_page_cache, key,
+                                                key_len + 1)) {
+                        has_child = true;
+                    }
                 }
             }
         }
-        if (g_external_dicts_enabled) {
+        if (g_external_dicts_enabled && g_ext_dict_count > 0) {
             for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
                 const ExtDictSlot& slot = g_ext_dicts[d];
                 if (!is_ext_active(slot)) continue;
@@ -1107,27 +1261,37 @@ void initials_edges(uint32_t position) {
                            position + len, bias, penalty);
         };
 
+        bool any_child = false;
         if (g_main_pdict.valid()) {
-            g_main_pdict.lookup_initials(
-                g_page_cache, init, len, 16,
-                [&](const char* ek, uint32_t ek_len, const char* et,
-                    uint32_t et_len, int32_t freq) {
-                    emit_init(ek, ek_len, et, et_len, freq,
-                              g_main_pdict.weight_bias(), false);
-                });
-        }
-        if (g_external_dicts_enabled) {
-            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
-                const ExtDictSlot& slot = g_ext_dicts[d];
-                if (!is_ext_active(slot)) continue;
-                slot.dict.lookup_initials(
+            if (g_main_pdict.lookup_initials_and_child(
                     g_page_cache, init, len, 16,
                     [&](const char* ek, uint32_t ek_len, const char* et,
                         uint32_t et_len, int32_t freq) {
                         emit_init(ek, ek_len, et, et_len, freq,
-                                  slot.dict.weight_bias(), slot.dict.is_delta());
-                    });
+                                  g_main_pdict.weight_bias(), false);
+                    })) {
+                any_child = true;
             }
+        }
+        if (g_external_dicts_enabled && g_ext_dict_count > 0) {
+            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+                const ExtDictSlot& slot = g_ext_dicts[d];
+                if (!is_ext_active(slot)) continue;
+                if (slot.dict.lookup_initials_and_child(
+                        g_page_cache, init, len, 16,
+                        [&](const char* ek, uint32_t ek_len, const char* et,
+                            uint32_t et_len, int32_t freq) {
+                            emit_init(ek, ek_len, et, et_len, freq,
+                                      slot.dict.weight_bias(),
+                                      slot.dict.is_delta());
+                        })) {
+                    any_child = true;
+                }
+            }
+        }
+        if (!any_child) {
+            broke_early = true;
+            break;
         }
     }
     if (!broke_early && remaining < kMaxSyllables) {
@@ -1187,6 +1351,7 @@ void load_word_lm() {
 bool load_full() {
     if (!g_main_pdict_loaded) {
         g_main_pdict_loaded = true;
+        g_main_pdict.attach_top_index(&g_main_pdict_idx);
         g_main_pdict.open("pinyin.pdict");
     }
     load_external_dicts();
@@ -1298,39 +1463,9 @@ bool load_dict() {
 
     Dict dict;
     dict.load(reinterpret_cast<const char*>(g_dict), g_dict_len);
-    uint32_t counts[27] = {};
-    dict.each([&](const DictEntry& e) {
-        if (e.key_len == 0 || e.text_len == 0 || e.text_len + 1 > kPathBytes)
-            return;
-        uint8_t syllables = 1;
-        for (uint32_t i = 0; i < e.key_len; ++i) {
-            if (e.key[i] == ' ') ++syllables;
-        }
-        if (syllables == 0 || syllables > kMaxSyllables) return;
-        counts[bucket_of(e.key[0])]++;
-    });
-    uint32_t total = 0;
-    for (uint32_t c = 0; c < 27; ++c) {
-        g_bucket_begin[c] = total;
-        total += counts[c];
-    }
-    g_bucket_begin[27] = total;
-    if (total == 0 || total > kMaxEntries) return false;
 
-    uint32_t cursor[27];
-    for (uint32_t c = 0; c < 27; ++c) cursor[c] = g_bucket_begin[c];
-    bool syllable_index_ok = true;
-    dict.each([&](const DictEntry& e) {
-        if (e.key_len == 0 || e.text_len == 0 || e.text_len + 1 > kPathBytes)
-            return;
-        uint8_t syllables = 1;
-        for (uint32_t i = 0; i < e.key_len; ++i) {
-            if (e.key[i] == ' ') ++syllables;
-        }
-        if (syllables == 0 || syllables > kMaxSyllables) return;
-        const uint8_t bucket = bucket_of(e.key[0]);
-        if (cursor[bucket] >= g_bucket_begin[bucket + 1]) return;
-        Entry& slot = g_entries[cursor[bucket]++];
+    auto fill_entry = [&](Entry& slot, const DictEntry& e, uint8_t syllables,
+                          uint8_t bucket, bool* syl_ok) {
         slot.key = e.key;
         slot.key_len = e.key_len;
         slot.text = e.text;
@@ -1346,19 +1481,80 @@ bool load_dict() {
             if (i != e.key_len && e.key[i] != ' ') continue;
             const uint32_t syllable_len = i - key_start;
             if (syllable_index >= syllables || syllable_len > UINT8_MAX) {
-                syllable_index_ok = false;
+                *syl_ok = false;
                 return;
             }
             const uint16_t id = intern_syllable(e.key + key_start, syllable_len);
             if (id == UINT16_MAX) {
-                syllable_index_ok = false;
+                *syl_ok = false;
                 return;
             }
             slot.syllable_id[syllable_index++] = id;
             key_start = i + 1;
         }
-        if (syllable_index != syllables) syllable_index_ok = false;
+        if (syllable_index != syllables) *syl_ok = false;
+    };
+
+    /* Fast single-pass load when the dictionary is ordered by bucket (as the
+     * shipped pinyin.dict is). Falls back to 2-pass bucket counting only if
+     * an unsorted test dictionary has an out-of-order first letter. */
+    uint32_t total = 0;
+    uint32_t counts[27] = {};
+    uint8_t prev_bucket = 0;
+    bool monotonic = true;
+    bool syllable_index_ok = true;
+    dict.each([&](const DictEntry& e) {
+        if (e.key_len == 0 || e.text_len == 0 || e.text_len + 1 > kPathBytes)
+            return;
+        uint8_t syllables = 1;
+        for (uint32_t i = 0; i < e.key_len; ++i) {
+            if (e.key[i] == ' ') ++syllables;
+        }
+        if (syllables == 0 || syllables > kMaxSyllables) return;
+        const uint8_t bucket = bucket_of(e.key[0]);
+        ++counts[bucket];
+        if (monotonic) {
+            if (bucket < prev_bucket) {
+                monotonic = false;
+            } else {
+                prev_bucket = bucket;
+                if (total < kMaxEntries) {
+                    fill_entry(g_entries[total], e, syllables, bucket,
+                               &syllable_index_ok);
+                }
+            }
+        }
+        ++total;
     });
+    uint32_t b_acc = 0;
+    for (uint32_t c = 0; c < 27; ++c) {
+        g_bucket_begin[c] = b_acc;
+        b_acc += counts[c];
+    }
+    g_bucket_begin[27] = b_acc;
+    if (total == 0 || total > kMaxEntries) return false;
+
+    if (!monotonic) {
+        g_syllable_type_count = 0;
+        for (uint32_t i = 0; i < kSyllableHashSlots; ++i)
+            g_syllable_hash_table[i] = 0;
+        syllable_index_ok = true;
+        uint32_t cursor[27];
+        for (uint32_t c = 0; c < 27; ++c) cursor[c] = g_bucket_begin[c];
+        dict.each([&](const DictEntry& e) {
+            if (e.key_len == 0 || e.text_len == 0 || e.text_len + 1 > kPathBytes)
+                return;
+            uint8_t syllables = 1;
+            for (uint32_t i = 0; i < e.key_len; ++i) {
+                if (e.key[i] == ' ') ++syllables;
+            }
+            if (syllables == 0 || syllables > kMaxSyllables) return;
+            const uint8_t bucket = bucket_of(e.key[0]);
+            if (cursor[bucket] >= g_bucket_begin[bucket + 1]) return;
+            fill_entry(g_entries[cursor[bucket]++], e, syllables, bucket,
+                       &syllable_index_ok);
+        });
+    }
     if (!syllable_index_ok) return false;
     g_entry_count = total;
 
@@ -1562,6 +1758,9 @@ void next_match_epoch() {
                 }
             }
         }
+        for (uint32_t position = 0; position < kMaxInputBytes; ++position) {
+            g_pos_match_epoch[position] = 0;
+        }
         g_match_epoch = 1;
     }
 }
@@ -1589,6 +1788,60 @@ bool match_chunk_cached(uint32_t position, uint32_t syllable_id,
     cell.cost = matched ? static_cast<int16_t>(computed) : -1;
     if (matched) *cost = computed;
     return matched;
+}
+
+/* Lazily computes the sorted list of syllables (and their matched lengths &
+ * costs) that can start at `pos` under the current fuzzy/cover/breaks state.
+ * Cached once per compose() epoch so every preceding syl0 shares it. */
+void ensure_pos_matches(uint32_t pos) {
+    if (g_pos_match_epoch[pos] == g_match_epoch) return;
+    const uint32_t rem = g_input_len - pos;
+    uint32_t horizon = pos + 1;
+    uint32_t count = 0;
+    const uint16_t* syl_list = nullptr;
+    uint32_t syl_n = 0;
+    if (g_fuzzy) {
+        const uint32_t c = canon_letter_idx(g_input[pos]);
+        if (c < 27) {
+            syl_list = g_canon_syls[c];
+            syl_n = g_canon_syl_count[c];
+        }
+    } else {
+        const uint8_t b = bucket_of(g_input[pos]);
+        if (b < 27) {
+            syl_list = g_bucket_syls[b];
+            syl_n = g_bucket_syl_count[b];
+        }
+    }
+    for (uint32_t si = 0; si < syl_n && count < kMaxPosSyls; ++si) {
+        const uint16_t sid = syl_list[si];
+        const uint32_t slen = g_syllable_types[sid].len;
+        if (slen == 0) continue;
+        if (pos + slen > horizon) horizon = pos + slen;
+        const uint32_t max_k = slen < rem ? slen : rem;
+        PosSylMatch& dst = g_pos_matches[pos][count];
+        uint32_t kn = 0;
+        for (uint32_t k = 1; k <= max_k && kn < 6; ++k) {
+            if (k > 1 && g_breaks[pos + k - 1]) break;
+            int32_t chunk_cost = 0;
+            if (!match_chunk_cached(pos, sid, k, &chunk_cost)) continue;
+            if (!g_cover[pos + k]) continue;
+            int32_t edge_cost = chunk_cost;
+            if (g_input_syllable && k < slen) edge_cost += kSplitGuessCost;
+            dst.ks[kn] = static_cast<uint8_t>(k);
+            dst.k_costs[kn] = static_cast<int16_t>(edge_cost);
+            ++kn;
+        }
+        if (kn > 0) {
+            dst.syl_id = sid;
+            dst.kn = static_cast<uint8_t>(kn);
+            ++count;
+        }
+    }
+    g_pos_match_count[pos] = static_cast<uint8_t>(count);
+    g_pos_match_horizon[pos] =
+        static_cast<uint8_t>(horizon > 255u ? 255u : horizon);
+    g_pos_match_epoch[pos] = g_match_epoch;
 }
 
 void insert_edge(uint32_t position, uint32_t syllables, const Entry& entry,
@@ -1665,7 +1918,7 @@ void reset_dedup() {
 
 /* Slot to record a new accepted index in, or kNoSlot if `text` already occurs
  * in list[0..count). Generation stamps make reset O(1). */
-uint32_t dedup_slot(const Candidate* list, uint32_t count, const char* text,
+uint32_t dedup_slot(const Candidate* list, uint32_t /*count*/, const char* text,
                     uint32_t len) {
     uint32_t slot = text_hash(text, len) & (kDedupSlots - 1);
     for (uint32_t probe = 0; probe < kDedupSlots; ++probe) {
@@ -1863,28 +2116,123 @@ void align_entry(const Entry& entry, uint32_t start) {
     align(entry, start, 0, start, 0);
 }
 
+/* Shared alignment result buffers for align_reading(): collects the minimum
+ * cost for each reached end position `pos` across a ReadingGroup so align()
+ * executes once per unique syllable sequence instead of once per homophone. */
+uint32_t g_r_stamp[kMaxInputBytes + 1] = {};
+int32_t g_r_best_cost[kMaxInputBytes + 1];
+uint8_t g_r_nexts[kMaxInputBytes + 1];
+uint32_t g_r_next_count = 0;
+
+void align_reading(const Entry& rep, uint32_t syllable, uint32_t pos,
+                   int32_t cost) {
+    const uint32_t generation = g_align_generation;
+    if (g_align_stamp[syllable][pos] == generation &&
+        cost >= g_align_best_cost[syllable][pos]) {
+        return;
+    }
+    g_align_stamp[syllable][pos] = generation;
+    g_align_best_cost[syllable][pos] = cost;
+
+    if (syllable == rep.syllables) {
+        if (g_r_stamp[pos] != generation) {
+            g_r_stamp[pos] = generation;
+            g_r_best_cost[pos] = cost;
+            g_r_nexts[g_r_next_count++] = static_cast<uint8_t>(pos);
+        } else if (cost < g_r_best_cost[pos]) {
+            g_r_best_cost[pos] = cost;
+        }
+        return;
+    }
+    const uint32_t remaining = g_input_len - pos;
+    if (remaining < static_cast<uint32_t>(rep.syllables - syllable)) return;
+
+    const uint16_t syllable_id = rep.syllable_id[syllable];
+    const uint32_t syllable_len = g_syllable_types[syllable_id].len;
+    if (syllable_len == 0) return;
+    if (pos + syllable_len > g_build_horizon)
+        g_build_horizon = pos + syllable_len;
+    const uint32_t max_k = syllable_len < remaining ? syllable_len : remaining;
+    for (uint32_t k = 1; k <= max_k; ++k) {
+        if (k > 1 && g_breaks[pos + k - 1]) break;
+        int32_t chunk_cost = 0;
+        if (!match_chunk_cached(pos, syllable_id, k, &chunk_cost)) continue;
+        if (!g_cover[pos + k]) continue;
+        int32_t edge_cost = cost + chunk_cost;
+        if (g_input_syllable && k < syllable_len)
+            edge_cost += kSplitGuessCost;
+        align_reading(rep, syllable + 1, pos + k, edge_cost);
+    }
+}
+
+/* O(1) canonical fuzzy prefix table: stores (packed canonical prefix, max
+ * original syllable length that shares that canonical prefix). */
+constexpr uint32_t kFuzzyPrefixSlots = 2048;
+struct FuzzyPrefixSlot {
+    uint32_t code;
+    uint8_t max_syl_len;
+};
+FuzzyPrefixSlot g_fuzzy_prefix_table[kFuzzyPrefixSlots] = {};
+bool g_fuzzy_prefix_ready = false;
+
+void ensure_fuzzy_prefix_table() {
+    if (g_fuzzy_prefix_ready) return;
+    for (uint32_t i = 0; i < kFuzzyPrefixSlots; ++i) {
+        g_fuzzy_prefix_table[i].code = 0;
+        g_fuzzy_prefix_table[i].max_syl_len = 0;
+    }
+    const char* list = syllable_list();
+    uint32_t i = 0;
+    while (list[i]) {
+        while (list[i] == ' ') ++i;
+        if (!list[i]) break;
+        const uint32_t start = i;
+        while (list[i] && list[i] != ' ') ++i;
+        const uint32_t syl_len = i - start;
+        char right[16];
+        const uint32_t right_len = canonical(list + start, syl_len, right);
+        uint32_t code = 0;
+        for (uint32_t p = 0; p < right_len; ++p) {
+            code = (code << 5) | static_cast<uint32_t>(right[p] - 'a' + 1);
+            uint32_t slot =
+                ((code * 2654435761u) >> 21) & (kFuzzyPrefixSlots - 1u);
+            for (uint32_t probe = 0; probe < kFuzzyPrefixSlots; ++probe) {
+                if (g_fuzzy_prefix_table[slot].code == 0) {
+                    g_fuzzy_prefix_table[slot].code = code;
+                    g_fuzzy_prefix_table[slot].max_syl_len =
+                        static_cast<uint8_t>(syl_len);
+                    break;
+                }
+                if (g_fuzzy_prefix_table[slot].code == code) {
+                    if (syl_len > g_fuzzy_prefix_table[slot].max_syl_len)
+                        g_fuzzy_prefix_table[slot].max_syl_len =
+                            static_cast<uint8_t>(syl_len);
+                    break;
+                }
+                slot = (slot + 1u) & (kFuzzyPrefixSlots - 1u);
+            }
+        }
+    }
+    g_fuzzy_prefix_ready = true;
+}
 
 /* True when text[0..len) is a prefix of some syllable, honoring the same
  * fuzzy equivalences match_chunk accepts. */
 bool fuzzy_syllable_prefix(const char* text, uint32_t len) {
     if (is_syllable_prefix(text, len)) return true;
-    if (!g_fuzzy) return false;
+    if (!g_fuzzy || len == 0 || len > 6) return false;
+    ensure_fuzzy_prefix_table();
     char want[16];
     const uint32_t want_len = canonical(text, len, want);
     if (want_len == 0) return false;
-    const char* list = syllable_list();
-    uint32_t i = 0;
-    while (list[i]) {
-        while (list[i] == ' ') ++i;
-        const uint32_t start = i;
-        while (list[i] && list[i] != ' ') ++i;
-        const uint32_t syllable_len = i - start;
-        if (len > syllable_len) continue;
-        char right[16];
-        const uint32_t right_len = canonical(list + start, syllable_len, right);
-        if (want_len <= right_len &&
-            Frame::equal(want, want_len, right, want_len))
-            return true;
+    const uint32_t code = pinyin_detail::pack(want, want_len);
+    if (code == 0) return false;
+    uint32_t slot = ((code * 2654435761u) >> 21) & (kFuzzyPrefixSlots - 1u);
+    for (uint32_t probe = 0; probe < kFuzzyPrefixSlots; ++probe) {
+        const FuzzyPrefixSlot& s = g_fuzzy_prefix_table[slot];
+        if (s.code == 0) return false;
+        if (s.code == code) return len <= s.max_syl_len;
+        slot = (slot + 1u) & (kFuzzyPrefixSlots - 1u);
     }
     return false;
 }
@@ -1998,19 +2346,184 @@ void build_edges(uint32_t position) {
             while (mask != 0) {
                 const uint32_t c1 = static_cast<uint32_t>(__builtin_ctz(mask));
                 mask &= (mask - 1u);
-                const uint32_t cell = static_cast<uint32_t>(syl0) * 27u + c1;
-                const uint32_t p_begin = g_pair_begin[cell];
-                const uint32_t p_end = g_pair_begin[cell + 1];
-                for (uint32_t idx = p_begin; idx < p_end; ++idx) {
-                    const Entry& entry = g_entries[g_pair_idx[idx]];
-                    if (entry.syllables > remaining) continue;
-                    next_align_generation();
-                    for (uint32_t ki = 0; ki < kn; ++ki) {
-                        const uint32_t pos1 = position + ks[ki];
-                        if (g_input_len - pos1 <
-                            static_cast<uint32_t>(entry.syllables - 1))
-                            continue;
-                        align(entry, position, 1, pos1, k_costs[ki]);
+                for (uint32_t ki = 0; ki < kn; ++ki) {
+                    const uint32_t pos1 = position + ks[ki];
+                    if (pos1 >= g_input_len) continue;
+                    if (canon_letter_idx(g_input[pos1]) != c1) continue;
+                    ensure_pos_matches(pos1);
+                    if (g_pos_match_horizon[pos1] > g_build_horizon)
+                        g_build_horizon = g_pos_match_horizon[pos1];
+                    const int32_t cost0 = k_costs[ki];
+                    const uint32_t pm_count = g_pos_match_count[pos1];
+                    const PosSylMatch* pms = g_pos_matches[pos1];
+                    for (uint32_t mi = 0; mi < pm_count; ++mi) {
+                        const PosSylMatch& pm1 = pms[mi];
+                        const Pair2Slot* sl = find_pair2(syl0, pm1.syl_id);
+                        if (!sl) continue;
+
+                        /* 2-syllable entries: [sl->begin, sl->mid2), direct
+                         * zero-align emission in exact dictionary order. */
+                        if (sl->begin < sl->mid2) {
+                            const Edge* edges2 = g_edges[position][2];
+                            for (uint32_t k1_i = 0; k1_i < pm1.kn; ++k1_i) {
+                                const uint32_t next = pos1 + pm1.ks[k1_i];
+                                const int32_t cost = cost0 + pm1.k_costs[k1_i];
+                                const bool is_whole =
+                                    (position == 0 && next == g_input_len);
+                                const int32_t base_delta =
+                                    -kContextLog - cost +
+                                    kWordBonus * static_cast<int32_t>(
+                                                     next - position - 1);
+                                for (uint32_t idx = sl->begin; idx < sl->mid2;
+                                     ++idx) {
+                                    const Entry& e = g_entries[idx];
+                                    const int32_t score =
+                                        static_cast<int32_t>(e.score) +
+                                        base_delta;
+                                    if (is_whole) record_direct(e, score);
+                                    if (g_edge_count[position][2] <
+                                            kEdgesPerSpan ||
+                                        score >
+                                            edges2[kEdgesPerSpan - 1].score) {
+                                        insert_edge(position, 2, e, next, score,
+                                                    e.first_cp, e.last_cp);
+                                    } else if (!is_whole &&
+                                               g_pair2_score_desc) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        /* 3+-syllable entries: [sl->mid2, sl->end), grouped
+                         * naturally by contiguous identical keys in g_entries[]. */
+                        if (sl->mid2 < sl->end) {
+                            uint32_t pos2_c2_mask = 0;
+                            uint32_t max_pos2_rem = 0;
+                            for (uint32_t k1_i = 0; k1_i < pm1.kn; ++k1_i) {
+                                const uint32_t pos2 = pos1 + pm1.ks[k1_i];
+                                if (pos2 < g_input_len) {
+                                    pos2_c2_mask |=
+                                        (1u << canon_letter_idx(g_input[pos2]));
+                                    if (pos2 + 1 > g_build_horizon)
+                                        g_build_horizon = pos2 + 1;
+                                    const uint32_t r = g_input_len - pos2;
+                                    if (r > max_pos2_rem) max_pos2_rem = r;
+                                } else if (g_input_len + 1 > g_build_horizon) {
+                                    g_build_horizon = g_input_len + 1;
+                                }
+                            }
+                            if (max_pos2_rem == 0) continue;
+
+                            uint32_t idx = sl->mid2;
+                            while (idx < sl->end) {
+                                const Entry& rep = g_entries[idx];
+                                const uint32_t m = rep.syllables;
+                                uint32_t run_end = idx + 1;
+                                while (run_end < sl->end) {
+                                    const Entry& e2 = g_entries[run_end];
+                                    if (e2.syllables != m ||
+                                        e2.syllable_id[2] != rep.syllable_id[2])
+                                        break;
+                                    bool same = true;
+                                    for (uint32_t s = 3; s < m; ++s) {
+                                        if (e2.syllable_id[s] !=
+                                            rep.syllable_id[s]) {
+                                            same = false;
+                                            break;
+                                        }
+                                    }
+                                    if (!same) break;
+                                    ++run_end;
+                                }
+                                if (m - 2u > max_pos2_rem) {
+                                    if (position + m > g_build_horizon)
+                                        g_build_horizon = position + m;
+                                    idx = run_end;
+                                    continue;
+                                }
+                                const uint32_t c2 =
+                                    g_syl_canon0[rep.syllable_id[2]];
+                                if (((pos2_c2_mask >> c2) & 1u) == 0) {
+                                    idx = run_end;
+                                    continue;
+                                }
+                                if (position > 0 && g_pair2_score_desc &&
+                                    g_edge_count[position][m] ==
+                                        kEdgesPerSpan) {
+                                    const uint32_t key_letters =
+                                        rep.key_len - (m - 1u);
+                                    const uint32_t max_span =
+                                        key_letters < remaining ? key_letters
+                                                                : remaining;
+                                    const int32_t upper =
+                                        static_cast<int32_t>(rep.score) -
+                                        kContextLog +
+                                        kWordBonus * static_cast<int32_t>(
+                                                         max_span - 1);
+                                    if (upper <=
+                                        g_edges[position][m][kEdgesPerSpan - 1]
+                                            .score) {
+                                        if (position + key_letters >
+                                            g_build_horizon)
+                                            g_build_horizon =
+                                                position + key_letters;
+                                        idx = run_end;
+                                        continue;
+                                    }
+                                }
+                                next_align_generation();
+                                g_r_next_count = 0;
+                                for (uint32_t k1_i = 0; k1_i < pm1.kn; ++k1_i) {
+                                    const uint32_t pos2 = pos1 + pm1.ks[k1_i];
+                                    if (pos2 >= g_input_len ||
+                                        g_input_len - pos2 < m - 2u)
+                                        continue;
+                                    align_reading(rep, 2, pos2,
+                                                  cost0 + pm1.k_costs[k1_i]);
+                                }
+                                if (g_r_next_count > 0) {
+                                    const Edge* edges = g_edges[position][m];
+                                    for (uint32_t ri = 0; ri < g_r_next_count;
+                                         ++ri) {
+                                        const uint32_t next = g_r_nexts[ri];
+                                        const int32_t cost =
+                                            g_r_best_cost[next];
+                                        const bool is_whole =
+                                            (position == 0 &&
+                                             next == g_input_len);
+                                        const int32_t base_delta =
+                                            -kContextLog - cost +
+                                            kWordBonus *
+                                                static_cast<int32_t>(
+                                                    next - position - 1);
+                                        for (uint32_t j = idx; j < run_end;
+                                             ++j) {
+                                            const Entry& e = g_entries[j];
+                                            const int32_t score =
+                                                static_cast<int32_t>(e.score) +
+                                                base_delta;
+                                            if (is_whole)
+                                                record_direct(e, score);
+                                            if (g_edge_count[position][m] <
+                                                    kEdgesPerSpan ||
+                                                score >
+                                                    edges[kEdgesPerSpan - 1]
+                                                        .score) {
+                                                insert_edge(position, m, e,
+                                                            next, score,
+                                                            e.first_cp,
+                                                            e.last_cp);
+                                            } else if (!is_whole &&
+                                                       g_pair2_score_desc) {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                idx = run_end;
+                            }
+                        }
                     }
                 }
             }
@@ -2028,12 +2541,20 @@ void build_edges(uint32_t position) {
     initials_edges(position);
 }
 
-void insert_path(uint32_t position, const Path& path, int32_t score) {
+bool insert_path_edge(uint32_t position, const Path& base, const Edge& edge,
+                      int32_t score) {
     uint32_t count = g_beam_count[position];
+    if (count == kBeam && score <= g_beam[position][kBeam - 1].score)
+        return false;
+    const uint32_t new_len = base.len + edge.text_len;
     for (uint32_t i = 0; i < count; ++i) {
         Path& existing = g_beam[position][i];
-        if (existing.len == path.len &&
-            Frame::equal(existing.text, existing.len, path.text, path.len)) {
+        if (existing.len == new_len &&
+            (base.len == 0 ||
+             Frame::equal(existing.text, base.len, base.text, base.len)) &&
+            (edge.text_len == 0 ||
+             Frame::equal(existing.text + base.len, edge.text_len, edge.text,
+                          edge.text_len))) {
             if (score > existing.score) {
                 existing.score = score;
                 uint32_t slot = i;
@@ -2046,17 +2567,26 @@ void insert_path(uint32_t position, const Path& path, int32_t score) {
                     --slot;
                 }
             }
-            return;
+            return true;
         }
     }
-    if (count == kBeam && score <= g_beam[position][kBeam - 1].score) return;
     uint32_t slot = count;
     while (slot > 0 && g_beam[position][slot - 1].score < score) --slot;
     const uint32_t last = count < kBeam ? count : kBeam - 1;
-    for (uint32_t i = last; i > slot; --i) g_beam[position][i] = g_beam[position][i - 1];
-    g_beam[position][slot] = path;
-    g_beam[position][slot].score = score;
+    for (uint32_t i = last; i > slot; --i)
+        g_beam[position][i] = g_beam[position][i - 1];
+    Path& dst = g_beam[position][slot];
+    if (base.len > 0) __builtin_memcpy(dst.text, base.text, base.len);
+    if (edge.text_len > 0)
+        __builtin_memcpy(dst.text + base.len, edge.text, edge.text_len);
+    dst.len = new_len;
+    dst.score = score;
+    dst.last_cp = edge.last_cp;
+    dst.words = static_cast<uint8_t>(base.words + 1);
+    dst.last_word_off = static_cast<uint8_t>(base.len);
+    dst.last_word_len = static_cast<uint8_t>(edge.text_len);
     if (count < kBeam) ++g_beam_count[position];
+    return true;
 }
 
 void compose(bool ranked = true, bool use_cache = true) {
@@ -2095,72 +2625,144 @@ void compose(bool ranked = true, bool use_cache = true) {
             ++common_prefix;
         }
         for (uint32_t i = common_prefix; i < kMaxInputBytes; ++i) {
-            g_edge_cache_valid[i] = false;
+            g_edge_cache_state[i] = 0;
         }
     }
 
-    for (uint32_t i = 0; i <= kMaxInputBytes; ++i) g_beam_count[i] = 0;
-    g_beam[0][0].len = 0;
-    g_beam[0][0].score = 0;
-    g_beam[0][0].words = 0;
-    g_beam[0][0].last_word_off = 0;
-    g_beam[0][0].last_word_len = 0;
-    g_beam_count[0] = 1;
+    auto edge_reusable = [&](uint32_t pos) -> bool {
+        if (!use_cache || g_input_syllable || pos >= common_prefix) return false;
+        if (g_edge_cache_state[pos] != 1) return false;
+        const uint32_t h = g_edge_cache_horizon[pos];
+        if (h >= common_prefix || h >= g_input_len) return false;
+        const uint64_t rmask = horizon_range_mask(pos, h);
+        return ((cur_cover_bits ^ g_edge_cache_cover[pos]) & rmask) == 0 &&
+               ((cur_break_bits ^ g_edge_cache_breaks[pos]) & rmask) == 0;
+    };
 
-    for (uint32_t i = 0; i < g_input_len; ++i) {
-        if (g_beam_count[i] == 0) continue;
-        bool reused = false;
-        if (use_cache && !g_input_syllable && i < common_prefix &&
-            g_edge_cache_valid[i]) {
-            const uint32_t h = g_edge_cache_horizon[i];
-            if (h < common_prefix && h < g_input_len) {
-                const uint64_t rmask = horizon_range_mask(i, h);
-                if (((cur_cover_bits ^ g_edge_cache_cover[i]) & rmask) == 0 &&
-                    ((cur_break_bits ^ g_edge_cache_breaks[i]) & rmask) == 0) {
-                    reused = true;
-                }
+    uint32_t start_i = 0;
+    uint32_t max_written_pos = 0;
+    if (use_cache && !g_input_syllable && g_beam_ckpt_i > 0 &&
+        g_beam_ckpt_i <= common_prefix && g_beam_ckpt_max_pos <= g_input_len &&
+        g_collocation_weight == g_beam_ckpt_colloc_w &&
+        g_word_lm_weight == g_beam_ckpt_wlm_w) {
+        bool ok = true;
+        for (uint32_t j = 0; j < g_beam_ckpt_i; ++j) {
+            if (g_edge_cache_state[j] == 2) continue;
+            if (!edge_reusable(j)) {
+                ok = false;
+                break;
             }
         }
+        if (ok) {
+            start_i = g_beam_ckpt_i;
+            max_written_pos = g_beam_ckpt_max_pos;
+            for (uint32_t p = 0; p <= max_written_pos; ++p) {
+                const uint32_t cnt = g_beam_ckpt_count[p];
+                g_beam_count[p] = cnt;
+                if (cnt > 0) {
+                    __builtin_memcpy(g_beam[p], g_beam_ckpt[p],
+                                     cnt * sizeof(Path));
+                }
+            }
+            for (uint32_t p = max_written_pos + 1; p <= g_input_len; ++p)
+                g_beam_count[p] = 0;
+        } else {
+            g_beam_ckpt_i = 0;
+            g_beam_ckpt_max_pos = 0;
+        }
+    }
+
+    if (start_i == 0) {
+        for (uint32_t i = 0; i <= g_input_len; ++i) g_beam_count[i] = 0;
+        g_beam[0][0].len = 0;
+        g_beam[0][0].score = 0;
+        g_beam[0][0].words = 0;
+        g_beam[0][0].last_word_off = 0;
+        g_beam[0][0].last_word_len = 0;
+        g_beam_count[0] = 1;
+    }
+
+    const bool lm_ready = (g_word_lm_weight > 0 && g_word_lm.valid());
+    const int32_t max_colloc = (g_collocation_weight > 0) ? kCollocationCap : 0;
+    bool prefix_clean = use_cache && !g_input_syllable;
+
+    for (uint32_t i = start_i; i < g_input_len; ++i) {
+        if (g_beam_count[i] == 0) {
+            if (use_cache && !g_input_syllable) {
+                g_edge_cache_state[i] = 2;
+                g_edge_cache_horizon[i] = static_cast<uint8_t>(i);
+            }
+            continue;
+        }
+        const bool reused = edge_reusable(i);
         if (!reused) {
             build_edges(i);
             if (use_cache && !g_input_syllable &&
                 g_build_horizon < g_input_len && g_build_horizon < 64) {
-                g_edge_cache_valid[i] = true;
+                g_edge_cache_state[i] = 1;
                 g_edge_cache_horizon[i] = static_cast<uint8_t>(g_build_horizon);
                 g_edge_cache_cover[i] = cur_cover_bits;
                 g_edge_cache_breaks[i] = cur_break_bits;
             } else if (use_cache) {
-                g_edge_cache_valid[i] = false;
+                g_edge_cache_state[i] = 0;
             }
+        }
+        if (prefix_clean && g_edge_cache_state[i] != 1) {
+            if (i > 0 && i > g_beam_ckpt_i) {
+                g_beam_ckpt_i = i;
+                g_beam_ckpt_max_pos = max_written_pos;
+                g_beam_ckpt_colloc_w = g_collocation_weight;
+                g_beam_ckpt_wlm_w = g_word_lm_weight;
+                for (uint32_t p = 0; p <= max_written_pos; ++p) {
+                    const uint32_t cnt = g_beam_count[p];
+                    g_beam_ckpt_count[p] = cnt;
+                    if (cnt > 0) {
+                        __builtin_memcpy(g_beam_ckpt[p], g_beam[p],
+                                         cnt * sizeof(Path));
+                    }
+                }
+            }
+            prefix_clean = false;
         }
         for (uint32_t p = 0; p < g_beam_count[i]; ++p) {
             const Path& base = g_beam[i][p];
             for (uint32_t m = 1; m <= kMaxSyllables; ++m) {
                 if (i + m > g_input_len) break;
-                for (uint32_t e = 0; e < g_edge_count[i][m]; ++e) {
+                const uint32_t ec = g_edge_count[i][m];
+                for (uint32_t e = 0; e < ec; ++e) {
                     const Edge& edge = g_edges[i][m][e];
                     if (base.len + edge.text_len >= kPathBytes) continue;
-                    Path next;
-                    if (base.len > 0)
-                        __builtin_memcpy(next.text, base.text, base.len);
-                    if (edge.text_len > 0)
-                        __builtin_memcpy(next.text + base.len, edge.text,
-                                         edge.text_len);
-                    next.len = base.len + edge.text_len;
-                    next.words = static_cast<uint8_t>(base.words + 1);
-                    next.last_cp = edge.last_cp;
-                    next.last_word_off = static_cast<uint8_t>(base.len);
-                    next.last_word_len = static_cast<uint8_t>(edge.text_len);
+                    const uint32_t next_pos = edge.next;
+                    const bool full_beam = (g_beam_count[next_pos] == kBeam);
+                    const int32_t floor_score =
+                        full_beam ? g_beam[next_pos][kBeam - 1].score
+                                  : (-2147483647 - 1);
+                    const int32_t base_edge = base.score + edge.score;
+                    const bool try_wlm = lm_ready && base.len > 0 &&
+                                         base.last_word_len > 0 && p < 10 &&
+                                         e < 6;
+                    if (full_beam) {
+                        const int32_t max_join = (base.len ? max_colloc : 0) +
+                                                 (try_wlm ? 7000 : 0);
+                        if (base_edge + max_join <= floor_score) continue;
+                    }
                     int32_t join = 0;
                     if (base.len) {
                         join = collocation_score(base.last_cp, edge.first_cp);
-                        if (base.last_word_len > 0 && p < 10 && e < 6) {
+                        if (try_wlm &&
+                            (!full_beam ||
+                             base_edge + join + 7000 > floor_score)) {
                             join += word_lm_join_score(
                                 base.text + base.last_word_off,
                                 base.last_word_len, edge.text, edge.text_len);
                         }
                     }
-                    insert_path(edge.next, next, base.score + edge.score + join);
+                    const int32_t total_score = base_edge + join;
+                    if (full_beam && total_score <= floor_score) continue;
+                    if (insert_path_edge(next_pos, base, edge, total_score) &&
+                        next_pos > max_written_pos) {
+                        max_written_pos = next_pos;
+                    }
                 }
             }
         }
@@ -2303,51 +2905,70 @@ bool is_raw_or_mixed_source(const char* source) {
 uint32_t direct_entry_score(const Candidate& candidate, const char* raw_plain,
                             uint32_t raw_plain_len, bool* unabbreviated) {
     if (unabbreviated) *unabbreviated = false;
-    const uint32_t count =
-        g_direct_full_sorted ? g_direct_count : g_direct_pool;
-    for (uint32_t i = 0; i < count; ++i) {
-        const Entry& entry = *g_direct[i].entry;
-        if (entry.text_len != candidate.len ||
-            !Frame::equal(entry.text, entry.text_len, candidate.text,
-                          candidate.len))
-            continue;
-        if (!g_direct_full_sorted && g_direct_pool > kMaxDirect) {
-            uint32_t ahead = 0;
-            for (uint32_t j = 0; j < g_direct_pool; ++j) {
-                if (direct_before(g_direct[j], g_direct[i]) &&
-                    ++ahead == kMaxDirect)
-                    return 0;
+    const DirectMatch* found = nullptr;
+    if (!g_direct_full_sorted) {
+        const uint32_t hash = text_hash(candidate.text, candidate.len);
+        uint32_t hole = hash & (kDirectHash - 1);
+        for (uint32_t probe = 0; probe < kDirectHash; ++probe) {
+            const uint32_t ref = g_direct_hash[hole];
+            if (!ref) break;
+            const DirectMatch& match = g_direct[ref - 1];
+            const Entry& entry = *match.entry;
+            if (entry.text_len == candidate.len &&
+                Frame::equal(entry.text, entry.text_len, candidate.text,
+                             candidate.len)) {
+                found = &match;
+                break;
+            }
+            hole = (hole + 1) & (kDirectHash - 1);
+        }
+    } else {
+        for (uint32_t i = 0; i < g_direct_count; ++i) {
+            const Entry& entry = *g_direct[i].entry;
+            if (entry.text_len == candidate.len &&
+                Frame::equal(entry.text, entry.text_len, candidate.text,
+                             candidate.len)) {
+                found = &g_direct[i];
+                break;
             }
         }
-        if (unabbreviated) {
-            if (key_matches_spaceless(entry.key, entry.key_len, raw_plain,
-                                      raw_plain_len)) {
-                *unabbreviated = true;
-            } else if (g_fuzzy) {
-                char c_raw[kMaxInputBytes + 8];
-                char c_ent[kMaxInputBytes + 16];
-                uint32_t c_ent_len = 0;
-                uint32_t ks = 0;
-                for (uint32_t k = 0; k <= entry.key_len; ++k) {
-                    if (k != entry.key_len && entry.key[k] != ' ') continue;
-                    if (k > ks && c_ent_len + 8 < sizeof(c_ent)) {
-                        c_ent_len += canonical(entry.key + ks, k - ks,
-                                               c_ent + c_ent_len);
-                    }
-                    ks = k + 1;
-                }
-                const uint32_t c_raw_len =
-                    raw_plain_len < kMaxInputBytes
-                        ? canonical(raw_plain, raw_plain_len, c_raw)
-                        : 0;
-                if (c_raw_len > 0 && c_raw_len == c_ent_len &&
-                    Frame::equal(c_raw, c_raw_len, c_ent, c_ent_len))
-                    *unabbreviated = true;
-            }
-        }
-        return entry.score;
     }
-    return 0;
+    if (!found) return 0;
+    const Entry& entry = *found->entry;
+    if (!g_direct_full_sorted && g_direct_pool > kMaxDirect) {
+        uint32_t ahead = 0;
+        for (uint32_t j = 0; j < g_direct_pool; ++j) {
+            if (direct_before(g_direct[j], *found) && ++ahead == kMaxDirect)
+                return 0;
+        }
+    }
+    if (unabbreviated) {
+        if (key_matches_spaceless(entry.key, entry.key_len, raw_plain,
+                                  raw_plain_len)) {
+            *unabbreviated = true;
+        } else if (g_fuzzy) {
+            char c_raw[kMaxInputBytes + 8];
+            char c_ent[kMaxInputBytes + 16];
+            uint32_t c_ent_len = 0;
+            uint32_t ks = 0;
+            for (uint32_t k = 0; k <= entry.key_len; ++k) {
+                if (k != entry.key_len && entry.key[k] != ' ') continue;
+                if (k > ks && c_ent_len + 8 < sizeof(c_ent)) {
+                    c_ent_len += canonical(entry.key + ks, k - ks,
+                                           c_ent + c_ent_len);
+                }
+                ks = k + 1;
+            }
+            const uint32_t c_raw_len =
+                raw_plain_len < kMaxInputBytes
+                    ? canonical(raw_plain, raw_plain_len, c_raw)
+                    : 0;
+            if (c_raw_len > 0 && c_raw_len == c_ent_len &&
+                Frame::equal(c_raw, c_raw_len, c_ent, c_ent_len))
+                *unabbreviated = true;
+        }
+    }
+    return entry.score;
 }
 
 uint32_t read_corrected(const Frame& frame, char* out, uint32_t cap) {
@@ -2497,6 +3118,8 @@ void merge_fallback_candidates(Built* primary, const Built& secondary,
     primary->count = out_n;
 }
 
+bool g_pcache_reset = true;
+
 /* Appends shorter-prefix whole-word and first-syllable single-character
  * candidates (`consumed < raw_len`) after full-length candidates so any
  * unseen word/phrase can be composed via partial selection without backspacing. */
@@ -2556,6 +3179,30 @@ void append_prefix_candidates(Built* primary, const Frame& frame,
     };
     static PrefixHit hits[64];
 
+    static constexpr uint32_t kPrefixCacheSize = 24;
+    struct PrefixCacheEntry {
+        char key[kMaxInputBytes + kMaxSyls];
+        uint32_t key_len = 0;
+        uint8_t hit_count = 0;
+        bool capped = false;
+        PrefixHit hits[64];
+    };
+    static PrefixCacheEntry g_pcache[kPrefixCacheSize];
+    static uint32_t g_pcache_next = 0;
+    static uint32_t g_pcache_packs_hash = 0;
+    static bool g_pcache_ext_enabled = true;
+    static bool g_pcache_valid = false;
+    const uint32_t cur_packs_hash = compute_active_packs_hash();
+    if (g_pcache_reset || !g_pcache_valid || cur_packs_hash != g_pcache_packs_hash ||
+        g_external_dicts_enabled != g_pcache_ext_enabled) {
+        for (uint32_t i = 0; i < kPrefixCacheSize; ++i) g_pcache[i].key_len = 0;
+        g_pcache_next = 0;
+        g_pcache_packs_hash = cur_packs_hash;
+        g_pcache_ext_enabled = g_external_dicts_enabled;
+        g_pcache_valid = true;
+        g_pcache_reset = false;
+    }
+
     for (uint32_t m = k - 1; m >= 1 && primary->count < body_cap; --m) {
         const uint32_t prefix_bytes = end_byte[m - 1];
         if (prefix_bytes == 0 || prefix_bytes >= raw_len) continue;
@@ -2575,119 +3222,200 @@ void append_prefix_candidates(Built* primary, const Frame& frame,
         if (!ok_key || key_len == 0) continue;
 
         const uint32_t per_len_cap = m == 1 ? 64u : 8u;
+        const uint32_t raw_cap = m == 1 ? 64u : 16u;
         uint32_t hit_n = 0;
 
-        auto consider = [&](const char* t, uint32_t tl, uint32_t sc) {
-            if (tl == 0 || tl >= kPathBytes) return;
-            for (uint32_t j = 0; j < primary->count; ++j) {
-                if (primary->list[j].len == tl &&
-                    Frame::equal(primary->list[j].text, tl, t, tl))
-                    return;
+        /* Check prefix lookup cache (stores raw top hits before dedup against
+         * primary->list). Falls back to live lookup only if a capped entry
+         * lost too many items to primary->list dedup. */
+        const PrefixCacheEntry* cached = nullptr;
+        for (uint32_t ci = 0; ci < kPrefixCacheSize; ++ci) {
+            if (g_pcache[ci].key_len == key_len &&
+                Frame::equal(g_pcache[ci].key, key_len, key, key_len)) {
+                cached = &g_pcache[ci];
+                break;
             }
-            for (uint32_t j = 0; j < hit_n; ++j) {
-                if (hits[j].len == tl && Frame::equal(hits[j].text, tl, t, tl)) {
-                    if (sc > hits[j].score) hits[j].score = sc;
-                    return;
+        }
+        bool used_cache = false;
+        if (cached) {
+            for (uint32_t ci = 0; ci < cached->hit_count && hit_n < per_len_cap;
+                 ++ci) {
+                const PrefixHit& ch = cached->hits[ci];
+                bool dup = false;
+                for (uint32_t j = 0; j < primary->count; ++j) {
+                    if (primary->list[j].len == ch.len &&
+                        Frame::equal(primary->list[j].text, ch.len, ch.text,
+                                     ch.len)) {
+                        dup = true;
+                        break;
+                    }
                 }
+                if (!dup) hits[hit_n++] = ch;
             }
-            if (hit_n < per_len_cap) {
-                uint32_t at = hit_n++;
-                for (uint32_t c = 0; c < tl; ++c) hits[at].text[c] = t[c];
-                hits[at].len = tl;
-                hits[at].score = sc;
-                while (at > 0 && hits[at].score > hits[at - 1].score) {
-                    PrefixHit tmp = hits[at];
-                    hits[at] = hits[at - 1];
-                    hits[at - 1] = tmp;
-                    --at;
-                }
-            } else if (sc > hits[hit_n - 1].score) {
-                uint32_t at = hit_n - 1;
-                for (uint32_t c = 0; c < tl; ++c) hits[at].text[c] = t[c];
-                hits[at].len = tl;
-                hits[at].score = sc;
-                while (at > 0 && hits[at].score > hits[at - 1].score) {
-                    PrefixHit tmp = hits[at];
-                    hits[at] = hits[at - 1];
-                    hits[at - 1] = tmp;
-                    --at;
-                }
+            if (!cached->capped || hit_n >= per_len_cap) {
+                used_cache = true;
+            } else {
+                hit_n = 0;
             }
-        };
+        }
 
-        /* 1. In-memory base dictionary via (syl0) / (syl0, c1) sub-index. */
-        if (g_subindex_ready) {
-            const uint16_t syl0 = find_syllable_id(key, syl_len[0]);
-            if (syl0 != UINT16_MAX) {
-                if (m == 1) {
-                    const uint32_t s_end = g_syl1_begin[syl0 + 1];
-                    for (uint32_t idx = g_syl1_begin[syl0]; idx < s_end; ++idx) {
-                        const Entry& e = g_entries[g_syl1_idx[idx]];
-                        if (hit_n >= per_len_cap &&
-                            e.score <= hits[hit_n - 1].score)
-                            break;
-                        if (is_delta_suppressed(e.key, e.key_len, e.text,
-                                                e.text_len))
-                            continue;
-                        consider(e.text, e.text_len, e.score);
+        if (!used_cache) {
+            /* Populate raw top-raw_cap hits into cache slot, then filter into
+             * hits[] against primary->list. */
+            PrefixCacheEntry& slot = g_pcache[g_pcache_next];
+            g_pcache_next = (g_pcache_next + 1u) % kPrefixCacheSize;
+            __builtin_memcpy(slot.key, key, key_len);
+            slot.key_len = key_len;
+            uint32_t raw_n = 0;
+            bool saw_overflow = false;
+
+            auto consider_raw = [&](const char* t, uint32_t tl, uint32_t sc) {
+                if (tl == 0 || tl >= kPathBytes) return;
+                for (uint32_t j = 0; j < raw_n; ++j) {
+                    if (slot.hits[j].len == tl &&
+                        Frame::equal(slot.hits[j].text, tl, t, tl)) {
+                        if (sc > slot.hits[j].score) slot.hits[j].score = sc;
+                        return;
+                    }
+                }
+                if (raw_n < raw_cap) {
+                    uint32_t at = raw_n++;
+                    __builtin_memcpy(slot.hits[at].text, t, tl);
+                    slot.hits[at].len = tl;
+                    slot.hits[at].score = sc;
+                    while (at > 0 && slot.hits[at].score > slot.hits[at - 1].score) {
+                        PrefixHit tmp = slot.hits[at];
+                        slot.hits[at] = slot.hits[at - 1];
+                        slot.hits[at - 1] = tmp;
+                        --at;
                     }
                 } else {
-                    const uint32_t c1 = canon_letter_idx(key[syl_len[0] + 1]);
-                    const uint32_t cell = static_cast<uint32_t>(syl0) * 27u + c1;
-                    const uint32_t p_end = g_pair_begin[cell + 1];
-                    for (uint32_t idx = g_pair_begin[cell]; idx < p_end; ++idx) {
-                        const Entry& e = g_entries[g_pair_idx[idx]];
-                        if (e.syllables != m || e.key_len != key_len) continue;
-                        if (!Frame::equal(e.key, key_len, key, key_len))
-                            continue;
-                        if (is_delta_suppressed(e.key, e.key_len, e.text,
-                                                e.text_len))
-                            continue;
-                        consider(e.text, e.text_len, e.score);
+                    saw_overflow = true;
+                    if (sc > slot.hits[raw_n - 1].score) {
+                        uint32_t at = raw_n - 1;
+                        __builtin_memcpy(slot.hits[at].text, t, tl);
+                        slot.hits[at].len = tl;
+                        slot.hits[at].score = sc;
+                        while (at > 0 &&
+                               slot.hits[at].score > slot.hits[at - 1].score) {
+                            PrefixHit tmp = slot.hits[at];
+                            slot.hits[at] = slot.hits[at - 1];
+                            slot.hits[at - 1] = tmp;
+                            --at;
+                        }
                     }
                 }
-            }
-        } else {
-            const uint8_t bucket = bucket_of(key[0]);
-            for (uint32_t i = g_bucket_begin[bucket];
-                 i < g_bucket_begin[bucket + 1]; ++i) {
-                const Entry& e = g_entries[i];
-                if (e.syllables != m || e.key_len != key_len) continue;
-                if (!Frame::equal(e.key, key_len, key, key_len)) continue;
-                if (is_delta_suppressed(e.key, e.key_len, e.text, e.text_len))
-                    continue;
-                consider(e.text, e.text_len, e.score);
-            }
-        }
+            };
 
-        /* 2. Paged main PDICT. */
-        if (g_main_pdict.valid()) {
-            g_main_pdict.lookup_exact(
-                g_page_cache, key, key_len,
-                [&](const char* ek, uint32_t ek_len, const char* et,
-                    uint32_t et_len, int32_t freq) {
-                    if (freq <= 0) return;
-                    if (is_delta_suppressed(ek, ek_len, et, et_len)) return;
-                    consider(et, et_len, log2_score(static_cast<uint32_t>(freq)));
-                });
-        }
+            /* 1. In-memory base dictionary via (syl0) / (syl0, syl1) sub-index. */
+            if (g_subindex_ready) {
+                const uint16_t syl0 = find_syllable_id(key, syl_len[0]);
+                if (syl0 != UINT16_MAX) {
+                    if (m == 1) {
+                        const uint32_t s_end = g_syl1_begin[syl0 + 1];
+                        for (uint32_t idx = g_syl1_begin[syl0]; idx < s_end; ++idx) {
+                            const Entry& e = g_entries[g_syl1_idx[idx]];
+                            if (raw_n >= raw_cap &&
+                                e.score <= slot.hits[raw_n - 1].score) {
+                                saw_overflow = true;
+                                break;
+                            }
+                            if (is_delta_suppressed(e.key, e.key_len, e.text,
+                                                    e.text_len))
+                                continue;
+                            consider_raw(e.text, e.text_len, e.score);
+                        }
+                    } else {
+                        const uint16_t syl1 =
+                            find_syllable_id(key + syl_len[0] + 1, syl_len[1]);
+                        const Pair2Slot* sl =
+                            syl1 != UINT16_MAX ? find_pair2(syl0, syl1) : nullptr;
+                        if (sl) {
+                            const uint32_t rb = m == 2 ? sl->begin : sl->mid2;
+                            const uint32_t re = m == 2 ? sl->mid2 : sl->end;
+                            for (uint32_t idx = rb; idx < re; ++idx) {
+                                const Entry& e = g_entries[idx];
+                                if (m == 2 && g_pair2_score_desc &&
+                                    raw_n >= raw_cap &&
+                                    e.score <= slot.hits[raw_n - 1].score) {
+                                    saw_overflow = true;
+                                    break;
+                                }
+                                if (m > 2 &&
+                                    (e.syllables != m ||
+                                     e.key_len != key_len ||
+                                     !Frame::equal(e.key, key_len, key,
+                                                   key_len)))
+                                    continue;
+                                if (is_delta_suppressed(e.key, e.key_len, e.text,
+                                                        e.text_len))
+                                    continue;
+                                consider_raw(e.text, e.text_len, e.score);
+                            }
+                        }
+                    }
+                }
+            } else {
+                const uint8_t bucket = bucket_of(key[0]);
+                for (uint32_t i = g_bucket_begin[bucket];
+                     i < g_bucket_begin[bucket + 1]; ++i) {
+                    const Entry& e = g_entries[i];
+                    if (e.syllables != m || e.key_len != key_len) continue;
+                    if (!Frame::equal(e.key, key_len, key, key_len)) continue;
+                    if (is_delta_suppressed(e.key, e.key_len, e.text,
+                                            e.text_len))
+                        continue;
+                    consider_raw(e.text, e.text_len, e.score);
+                }
+            }
 
-        /* 3. Active external/pack/delta PDICT overlays. */
-        if (g_external_dicts_enabled) {
-            for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
-                const ExtDictSlot& slot = g_ext_dicts[d];
-                if (!is_ext_active(slot)) continue;
-                slot.dict.lookup_exact(
+            /* 2. Paged main PDICT. */
+            if (g_main_pdict.valid()) {
+                g_main_pdict.lookup_exact(
                     g_page_cache, key, key_len,
                     [&](const char* ek, uint32_t ek_len, const char* et,
                         uint32_t et_len, int32_t freq) {
                         if (freq <= 0) return;
-                        if (!slot.dict.is_delta() &&
-                            is_delta_suppressed(ek, ek_len, et, et_len))
-                            return;
-                        consider(et, et_len,
-                                 log2_score(static_cast<uint32_t>(freq)));
+                        if (is_delta_suppressed(ek, ek_len, et, et_len)) return;
+                        consider_raw(et, et_len,
+                                     log2_score(static_cast<uint32_t>(freq)));
                     });
+            }
+
+            /* 3. Active external/pack/delta PDICT overlays. */
+            if (g_external_dicts_enabled && g_ext_dict_count > 0) {
+                for (uint32_t d = 0; d < g_ext_dict_count; ++d) {
+                    const ExtDictSlot& eslot = g_ext_dicts[d];
+                    if (!is_ext_active(eslot)) continue;
+                    eslot.dict.lookup_exact(
+                        g_page_cache, key, key_len,
+                        [&](const char* ek, uint32_t ek_len, const char* et,
+                            uint32_t et_len, int32_t freq) {
+                            if (freq <= 0) return;
+                            if (!eslot.dict.is_delta() &&
+                                is_delta_suppressed(ek, ek_len, et, et_len))
+                                return;
+                            consider_raw(et, et_len,
+                                         log2_score(static_cast<uint32_t>(freq)));
+                        });
+                }
+            }
+
+            slot.hit_count = static_cast<uint8_t>(raw_n);
+            slot.capped = saw_overflow;
+
+            for (uint32_t ci = 0; ci < raw_n && hit_n < per_len_cap; ++ci) {
+                const PrefixHit& ch = slot.hits[ci];
+                bool dup = false;
+                for (uint32_t j = 0; j < primary->count; ++j) {
+                    if (primary->list[j].len == ch.len &&
+                        Frame::equal(primary->list[j].text, ch.len, ch.text,
+                                     ch.len)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) hits[hit_n++] = ch;
             }
         }
 
@@ -2816,7 +3544,13 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_ext_dicts_loaded = false;
     g_has_delta_dict = false;
     g_subindex_ready = false;
+    g_pair2_ready = false;
+    g_pair2_score_desc = false;
+    for (uint32_t i = 0; i < kMaxSyllableTypes; ++i)
+        g_syl_has_pdict_child[i] = 0;
+    for (uint32_t i = 0; i < kMaxInputBytes; ++i) g_pos_match_epoch[i] = 0;
     invalidate_edge_cache();
+    g_pcache_reset = true;
     g_external_dicts_enabled = true;
     g_active_pack_count = 0;
     g_word_lm.close();
@@ -2943,12 +3677,11 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     g_active_pack_count = 0;
     {
         const WorkspaceKey k = full_key("pime-dict-packs", "active");
-        ArrayView active = ArrayView::of(frame.workspace.get(k.text));
+        ArrayView active = ArrayView::of(frame.workspace_value(k.text, k.len));
         if (active.valid) {
-            for (uint64_t i = 0;
-                 i < active.count && g_active_pack_count < kMaxActivePacks;
-                 ++i) {
-                Span item = active.at(i);
+            auto cur = active.cursor();
+            Span item;
+            while (g_active_pack_count < kMaxActivePacks && cur.next(&item)) {
                 if (!item.valid() || item.major() != 3) continue;
                 const uint8_t* p = item.p;
                 uint8_t major = 0;
@@ -2957,9 +3690,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                     n < sizeof(g_active_packs[0]) &&
                     n <= static_cast<uint64_t>(item.e - p)) {
                     const uint32_t plen = static_cast<uint32_t>(n);
-                    for (uint32_t j = 0; j < plen; ++j)
-                        g_active_packs[g_active_pack_count][j] =
-                            static_cast<char>(p[j]);
+                    __builtin_memcpy(g_active_packs[g_active_pack_count], p, plen);
                     g_active_packs[g_active_pack_count][plen] = '\0';
                     g_active_pack_lens[g_active_pack_count] = plen;
                     ++g_active_pack_count;
@@ -2970,7 +3701,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     if (!load_dict()) return PIME_NOT_FOUND;
     if (!load_collocations()) return PIME_NOT_FOUND;
-    if (!load_lm()) return PIME_NOT_FOUND;
+    if (g_context_len > 0 && !load_lm()) return PIME_NOT_FOUND;
 
     Built& literal = g_literal;
     literal.count = 0;
@@ -3021,13 +3752,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         span_uint(frame.workspace_value(pkey.text), &primary_corr_count);
 
         WorkspaceKey ckey = full_key(kParseId, "corrections");
-        ArrayView array = ArrayView::of(frame.workspace_value(ckey.text));
+        ArrayView array = ArrayView::of(frame.workspace_value(ckey.text, ckey.len));
         if (array.valid) {
-            for (uint64_t i = 0;
-                 i < array.count && correction_count < kMaxCorrections; ++i) {
+            auto cur = array.cursor();
+            Span item;
+            while (correction_count < kMaxCorrections && cur.next(&item)) {
                 const char* part = nullptr;
                 uint32_t part_len = 0;
-                if (!span_text(array.at(i), &part, &part_len)) continue;
+                if (!span_text(item, &part, &part_len)) continue;
                 if (part_len == 0 || part_len >= kMaxInputBytes) continue;
                 for (uint32_t k = 0; k < part_len; ++k)
                     corrections[correction_count][k] = lower_ascii(part[k]);
@@ -3056,6 +3788,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     int64_t best_corr_score = 0;
     bool have_corr = false;
     bool is_soft_corr = false;
+    bool last_corr_was_best = false;
     int64_t best_soft_norm_score = 0;
 
     for (uint32_t ci = 0; !strong_literal_word && ci < correction_count; ++ci) {
@@ -3075,7 +3808,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         clear_breaks();
         for (uint32_t i = 0; i < cand_len; ++i) append_letter(corrections[ci][i]);
         if (g_input_len == 0) continue;
-        compose(false, false);
+        last_corr_was_best = false;
+        compose(false, true);
         best_only(&fixed);
         if (fixed.count == 0) continue;
         int64_t score = fixed.best;
@@ -3090,6 +3824,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (ci >= primary_corr_count) score -= kRunnerUpPenalty;
         if (!have_corr || score > best_corr_score) {
             have_corr = true;
+            last_corr_was_best = true;
             best_corr_score = score;
             best_corr_len = cand_len;
             for (uint32_t k = 0; k < cand_len; ++k) best_corr[k] = corrections[ci][k];
@@ -3142,12 +3877,19 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t corrected_len = 0;
     if (have_corr) {
         corrected_len = best_corr_len;
-        g_input_len = 0;
-        g_tail_len = 0;
-        g_mixed_raw_len = 0;
-        clear_breaks();
-        for (uint32_t i = 0; i < corrected_len; ++i) append_letter(best_corr[i]);
-        compose(true, false);
+        if (!is_soft_corr && last_corr_was_best) {
+            /* The winning correction is already the active lattice in g_beam
+             * and g_direct; just rank direct matches without re-running it. */
+            finish_direct(true);
+        } else {
+            g_input_len = 0;
+            g_tail_len = 0;
+            g_mixed_raw_len = 0;
+            clear_breaks();
+            for (uint32_t i = 0; i < corrected_len; ++i)
+                append_letter(best_corr[i]);
+            compose(true, true);
+        }
         build_candidates(&fixed, false);
         for (uint32_t i = 0; i < fixed.count; ++i)
             fixed.list[i].source = "corrected";
@@ -3261,7 +4003,13 @@ PIME_EXPORT void pime_shutdown(void) {
     g_ext_dicts_loaded = false;
     g_has_delta_dict = false;
     g_subindex_ready = false;
+    g_pair2_ready = false;
+    g_pair2_score_desc = false;
+    for (uint32_t i = 0; i < kMaxSyllableTypes; ++i)
+        g_syl_has_pdict_child[i] = 0;
+    for (uint32_t i = 0; i < kMaxInputBytes; ++i) g_pos_match_epoch[i] = 0;
     invalidate_edge_cache();
+    g_pcache_reset = true;
     g_word_lm.close();
     g_word_lm_loaded = false;
     g_page_cache.clear();

@@ -212,8 +212,9 @@ void user_bigrams(const Frame& frame, const char* context,
          !Frame::equal(context + context_len - next_key_len, next_key_len,
                        next_key, next_key_len)))
         return;
+    auto cur = array.cursor();
     for (uint64_t i = 0; i < array.count && *count < kMaxItems; ++i) {
-        MapView item = MapView::of(array.at(i));
+        MapView item = cur.map();
         const char* text = nullptr;
         uint32_t text_len = 0;
         if (!item.text("text", &text, &text_len)) continue;
@@ -453,31 +454,30 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
     if (!g_enabled) return respond(out, cap, out_len, nullptr, 0, false);
 
+    if (composition_active(frame))
+        return respond(out, cap, out_len, nullptr, 0, false);
+
     load_assets();
 
     const char* context = nullptr;
     const uint32_t context_len = read_context(frame, &context);
-    const bool active = composition_active(frame);
 
     Item items[kMaxItems];
     uint32_t count = 0;
-    if (!active) {
-        if (g_use_user_bigram)
-            user_bigrams(frame, context, context_len, items, &count);
-        if (context_len > 0) {
-            if (g_use_continuation)
-                continuation(context, context_len, items, &count);
-            if (g_use_trigram) trigram(context, context_len, items, &count);
-            if (g_use_collocation)
-                collocation(context, context_len, items, &count);
-            if (g_use_fallback) fallback(context, context_len, items, &count);
-        }
-        sort_items(items, count);
-        if (count > g_max_candidates) count = g_max_candidates;
+    if (g_use_user_bigram)
+        user_bigrams(frame, context, context_len, items, &count);
+    if (context_len > 0) {
+        if (g_use_continuation)
+            continuation(context, context_len, items, &count);
+        if (g_use_trigram) trigram(context, context_len, items, &count);
+        if (g_use_collocation)
+            collocation(context, context_len, items, &count);
+        if (g_use_fallback) fallback(context, context_len, items, &count);
     }
+    sort_items(items, count);
+    if (count > g_max_candidates) count = g_max_candidates;
 
-    return respond(out, cap, out_len, items, count,
-                   g_show_command && !active);
+    return respond(out, cap, out_len, items, count, g_show_command);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,

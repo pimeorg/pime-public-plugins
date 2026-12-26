@@ -276,33 +276,35 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Item items[kMaxItems];
     uint32_t count = 0;
     if (g_enabled) {
-        load_assets();
         const char* mode = nullptr;
         const uint32_t mode_len = read_workspace(frame, "pime-shape-parse", "mode",
                                                  &mode);
-        const char* code = nullptr;
-        const uint32_t code_len = read_workspace(frame, "pime-shape-parse", "code",
-                                                 &code);
-        if (text_equal(mode, mode_len, "shape")) {
-            shape_lookup(code, code_len, items, &count);
-        } else if (text_equal(mode, mode_len, "glyph")) {
-            const char* character = nullptr;
-            uint32_t character_len = 0;
-            if (code_len == 0) first_candidate(frame, &character, &character_len);
-            const char* group = nullptr;
-            uint32_t group_len = 0;
-            if (glyph_group(code, code_len, character, character_len, &group,
-                            &group_len)) {
-                for (uint32_t i = 0; i < group_len && count < g_max_candidates;) {
-                    uint32_t used = 0;
-                    utf8_decode(group + i, group_len - i, &used);
-                    if (used == 0) break;
-                    push(items, &count, group + i, used, "字形", "glyph", 5000);
-                    i += used;
+        if (mode_len > 0) {
+            load_assets();
+            const char* code = nullptr;
+            const uint32_t code_len = read_workspace(frame, "pime-shape-parse", "code",
+                                                     &code);
+            if (text_equal(mode, mode_len, "shape")) {
+                shape_lookup(code, code_len, items, &count);
+            } else if (text_equal(mode, mode_len, "glyph")) {
+                const char* character = nullptr;
+                uint32_t character_len = 0;
+                if (code_len == 0) first_candidate(frame, &character, &character_len);
+                const char* group = nullptr;
+                uint32_t group_len = 0;
+                if (glyph_group(code, code_len, character, character_len, &group,
+                                &group_len)) {
+                    for (uint32_t i = 0; i < group_len && count < g_max_candidates;) {
+                        uint32_t used = 0;
+                        utf8_decode(group + i, group_len - i, &used);
+                        if (used == 0) break;
+                        push(items, &count, group + i, used, "字形", "glyph", 5000);
+                        i += used;
+                    }
                 }
             }
+            if (count > g_max_candidates) count = g_max_candidates;
         }
-        if (count > g_max_candidates) count = g_max_candidates;
     }
     return respond(out, cap, out_len, items, count);
 }

@@ -45,6 +45,12 @@ struct Item {
     uint32_t score = 0;
 };
 
+char g_cache_ctx[64];
+uint32_t g_cache_ctx_len = 0;
+Item g_cache_items[kMaxItems];
+uint32_t g_cache_count = 0;
+bool g_cache_valid = false;
+
 bool has_text(const Item* items, uint32_t count, const char* text,
               uint32_t len) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -176,6 +182,9 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
     g_max_candidates = 3;
+    g_cache_valid = false;
+    g_cache_ctx_len = 0;
+    g_cache_count = 0;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -199,9 +208,25 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t count = 0;
     const char* context = nullptr;
     const uint32_t len = g_enabled ? read_context(frame, &context) : 0;
-    if (len > 0 && load_table()) {
-        match(context, len, items, &count);
-        if (count > g_max_candidates) count = g_max_candidates;
+    if (len > 0) {
+        const uint32_t tail_off = utf8_suffix_offset(context, len, kMaxKeyChars);
+        const char* tail = context + tail_off;
+        const uint32_t tail_len = len - tail_off;
+        if (g_cache_valid && tail_len == g_cache_ctx_len &&
+            Frame::equal(g_cache_ctx, g_cache_ctx_len, tail, tail_len)) {
+            return respond(out, cap, out_len, g_cache_items, g_cache_count);
+        }
+        if (load_table()) {
+            match(tail, tail_len, items, &count);
+            if (count > g_max_candidates) count = g_max_candidates;
+            if (tail_len < sizeof(g_cache_ctx)) {
+                __builtin_memcpy(g_cache_ctx, tail, tail_len);
+                g_cache_ctx_len = tail_len;
+                for (uint32_t i = 0; i < count; ++i) g_cache_items[i] = items[i];
+                g_cache_count = count;
+                g_cache_valid = true;
+            }
+        }
     }
     return respond(out, cap, out_len, items, count);
 }
@@ -217,6 +242,9 @@ PIME_EXPORT void pime_shutdown(void) {
     g_table_len = 0;
     g_enabled = true;
     g_max_candidates = 3;
+    g_cache_valid = false;
+    g_cache_ctx_len = 0;
+    g_cache_count = 0;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

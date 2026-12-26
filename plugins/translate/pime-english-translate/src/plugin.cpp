@@ -30,6 +30,7 @@ constexpr uint32_t kExactBoost = 10000;
 constexpr uint32_t kLetterCost = 350;
 constexpr uint32_t kSuggestionCost = 4000;
 constexpr uint32_t kMaxDictBytes = 1024 * 1024;
+constexpr uint32_t kMaxDictEntries = 48000;
 constexpr uint32_t kMaxUpstream = 16;
 constexpr uint32_t kMaxMerged = 32;
 /* English items shown before the Chinese list in a mixed view. The raw text
@@ -58,10 +59,21 @@ const char* const kChineseSources[] = {
     "pime-special-candidates", "pime-pinyin-rank",   "pime-pinyin-translate",
 };
 
+struct EngEntry {
+    uint32_t key_off;
+    uint32_t text_off;
+    uint32_t freq;
+    uint16_t key_len;
+    uint16_t text_len;
+};
+
 alignas(8) uint8_t g_scratch[kScratchBytes];
 alignas(8) uint8_t g_dict[kMaxDictBytes];
 uint32_t g_dict_len = 0;
 bool g_dict_loaded = false;
+EngEntry g_entries[kMaxDictEntries];
+uint32_t g_entry_count = 0;
+bool g_entries_sorted = false;
 
 uint32_t g_max_candidates = 8;
 uint32_t g_completion_limit = 24;
@@ -75,9 +87,19 @@ uint32_t g_count = 0;
 bool g_exact_hit = false;
 uint32_t g_best_completion_freq = 0;
 
+int32_t cmp_keys(const char* a, uint32_t alen, const char* b, uint32_t blen) {
+    const uint32_t n = alen < blen ? alen : blen;
+    const int r = n ? __builtin_memcmp(a, b, n) : 0;
+    if (r != 0) return r < 0 ? -1 : 1;
+    if (alen == blen) return 0;
+    return alen < blen ? -1 : 1;
+}
+
 bool load_dict() {
     if (g_dict_loaded) return g_dict_len > 0;
     g_dict_loaded = true;
+    g_entry_count = 0;
+    g_entries_sorted = true;
     AssetHandle handle;
     if (!asset_open("english.dict", &handle)) return false;
     uint32_t size = 0;
@@ -88,7 +110,33 @@ bool load_dict() {
         if (ok) g_dict_len = got;
     }
     asset_close(handle);
-    return ok;
+    if (!ok) return false;
+
+    const char* base = reinterpret_cast<const char*>(g_dict);
+    Dict dict;
+    dict.load(base, g_dict_len);
+    const char* prev_key = nullptr;
+    uint32_t prev_len = 0;
+    dict.each([&](const DictEntry& e) {
+        if (g_entry_count >= kMaxDictEntries) return;
+        if (e.key_len > 0xffffu || e.text_len > 0xffffu) return;
+        if (g_entries_sorted && prev_key &&
+            (prev_len == 0 || e.key_len == 0 ||
+             static_cast<uint8_t>(prev_key[0]) > static_cast<uint8_t>(e.key[0]) ||
+             (prev_key[0] == e.key[0] &&
+              cmp_keys(prev_key, prev_len, e.key, e.key_len) > 0))) {
+            g_entries_sorted = false;
+        }
+        prev_key = e.key;
+        prev_len = e.key_len;
+        EngEntry& dst = g_entries[g_entry_count++];
+        dst.key_off = static_cast<uint32_t>(e.key - base);
+        dst.text_off = static_cast<uint32_t>(e.text - base);
+        dst.freq = e.freq;
+        dst.key_len = static_cast<uint16_t>(e.key_len);
+        dst.text_len = static_cast<uint16_t>(e.text_len);
+    });
+    return g_entry_count > 0;
 }
 
 char lower_ascii(char c) {
@@ -256,16 +304,16 @@ uint32_t edit_distance(const char* a, uint32_t a_len, const char* b,
 
 void lookup(const char* key, uint32_t key_len, bool all_caps, bool cap,
             bool suggestions) {
-    Dict dict;
-    dict.load(reinterpret_cast<const char*>(g_dict), g_dict_len);
+    const char* base = reinterpret_cast<const char*>(g_dict);
 
     g_exact_hit = false;
     g_best_completion_freq = 0;
     char formed[128];
     uint32_t formed_len = 0;
     bool matched = false;
-    dict.each([&](const DictEntry& entry) {
-        if (!key_starts_with(entry.key, entry.key_len, key, key_len)) return;
+
+    auto visit = [&](const EngEntry& entry) {
+        const char* et = base + entry.text_off;
         matched = true;
         if (entry.key_len > key_len && !g_completion) return;
         const bool exact = entry.key_len == key_len;
@@ -273,8 +321,7 @@ void lookup(const char* key, uint32_t key_len, bool all_caps, bool cap,
             g_exact_hit = true;
         else if (entry.freq > g_best_completion_freq)
             g_best_completion_freq = entry.freq;
-        copy_with_case(entry.text, entry.text_len, all_caps, cap, formed,
-                       &formed_len);
+        copy_with_case(et, entry.text_len, all_caps, cap, formed, &formed_len);
         const uint32_t extra = entry.key_len - key_len;
         const int32_t score =
             static_cast<int32_t>(entry.freq) +
@@ -282,26 +329,56 @@ void lookup(const char* key, uint32_t key_len, bool all_caps, bool cap,
             static_cast<int32_t>(kLetterCost * extra);
         push_candidate(formed, formed_len, score,
                        exact ? "dict" : "completion", nullptr, 0);
-    });
+    };
+
+    if (g_entries_sorted) {
+        uint32_t lo = 0;
+        uint32_t hi = g_entry_count;
+        while (lo < hi) {
+            const uint32_t mid = lo + (hi - lo) / 2;
+            const EngEntry& e = g_entries[mid];
+            if (cmp_keys(base + e.key_off, e.key_len, key, key_len) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        for (uint32_t i = lo; i < g_entry_count; ++i) {
+            const EngEntry& e = g_entries[i];
+            if (!key_starts_with(base + e.key_off, e.key_len, key, key_len))
+                break;
+            visit(e);
+        }
+    } else {
+        for (uint32_t i = 0; i < g_entry_count; ++i) {
+            const EngEntry& e = g_entries[i];
+            if (!key_starts_with(base + e.key_off, e.key_len, key, key_len))
+                continue;
+            visit(e);
+        }
+    }
+
     /* In a pinyin chain a spelling suggestion is worse than useless: `nih`
      * is on its way to `nihao`, and edit-distance matches turn it into
      * `big`/`air`. Mixed mode therefore only supplements real prefix hits. */
     if (matched || !g_corrections || !suggestions) return;
 
     uint32_t found = 0;
-    dict.each([&](const DictEntry& entry) {
-        if (found >= g_max_candidates) return;
-        const uint32_t distance = edit_distance(key, key_len, entry.key,
-                                                entry.key_len);
-        if (distance > 2) return;
-        copy_with_case(entry.text, entry.text_len, all_caps, cap, formed,
+    for (uint32_t i = 0; i < g_entry_count && found < g_max_candidates; ++i) {
+        const EngEntry& e = g_entries[i];
+        if (key_len > static_cast<uint32_t>(e.key_len) + 2 ||
+            static_cast<uint32_t>(e.key_len) > key_len + 2)
+            continue;
+        const uint32_t distance =
+            edit_distance(key, key_len, base + e.key_off, e.key_len);
+        if (distance > 2) continue;
+        copy_with_case(base + e.text_off, e.text_len, all_caps, cap, formed,
                        &formed_len);
-        const int32_t score = static_cast<int32_t>(entry.freq) -
+        const int32_t score = static_cast<int32_t>(e.freq) -
                               static_cast<int32_t>(kSuggestionCost * distance);
         push_candidate(formed, formed_len, score, "suggestion", "拼写建议",
                        cstr_len("拼写建议"));
         ++found;
-    });
+    }
 }
 
 bool source_is(const Candidate& c, const char* expected) {
@@ -469,6 +546,8 @@ extern "C" {
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    g_entry_count = 0;
+    g_entries_sorted = false;
     g_max_candidates = 8;
     g_completion_limit = 24;
     g_completion = true;
@@ -609,6 +688,8 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 PIME_EXPORT void pime_shutdown(void) {
     g_dict_loaded = false;
     g_dict_len = 0;
+    g_entry_count = 0;
+    g_entries_sorted = false;
     g_count = 0;
 }
 

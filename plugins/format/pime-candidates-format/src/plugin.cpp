@@ -97,26 +97,6 @@ bool raw_text(const Frame& frame, const char** text, uint32_t* len) {
     return false;
 }
 
-bool candidate_field(ArrayView candidates, uint64_t index, const char* key,
-                     const char** text, uint32_t* len) {
-    if (!candidates.valid || index >= candidates.count) return false;
-    MapView item = MapView::of(candidates.at(index));
-    return item.valid && item.text(key, text, len);
-}
-
-bool candidate_text(ArrayView candidates, uint64_t index, const char** text,
-                    uint32_t* len) {
-    return candidate_field(candidates, index, "text", text, len);
-}
-
-uint64_t candidate_consumed(ArrayView candidates, uint64_t index) {
-    if (!candidates.valid || index >= candidates.count) return 0;
-    MapView item = MapView::of(candidates.at(index));
-    uint64_t value = 0;
-    if (item.valid && item.uint("consumed", &value)) return value;
-    return 0;
-}
-
 uint32_t read_page(const Frame& frame) {
     MapView state = MapView::of(frame.root.get("state"));
     uint64_t value = 0;
@@ -151,19 +131,32 @@ void write_items(Writer& w, const Reply& reply) {
     for (uint32_t i = 0; i < start; ++i) cursor.next(nullptr);
     for (uint32_t i = 0; i < shown; ++i) {
         MapView item = cursor.map();
-        const char* text = nullptr;
+        const char* text = "";
         uint32_t text_len = 0;
-        if (!item.valid || !item.text("text", &text, &text_len)) {
-            text = "";
-            text_len = 0;
-        }
         const char* comment = nullptr;
         uint32_t comment_len = 0;
-        if (g_show_comments &&
-            !(item.valid && item.text("comment", &comment, &comment_len)) &&
-            !(item.valid && item.text("pinyin", &comment, &comment_len))) {
-            comment = nullptr;
-            comment_len = 0;
+        const char* pinyin = nullptr;
+        uint32_t pinyin_len = 0;
+        if (item.valid) {
+            auto mc = item.cursor();
+            const char* k = nullptr;
+            uint32_t klen = 0;
+            Span v;
+            while (mc.next(&k, &klen, &v)) {
+                if (klen == 4 && k[0] == 't' && Frame::equal(k, 4, "text", 4)) {
+                    span_text(v, &text, &text_len);
+                } else if (g_show_comments && klen == 7 && k[0] == 'c' &&
+                           Frame::equal(k, 7, "comment", 7)) {
+                    span_text(v, &comment, &comment_len);
+                } else if (g_show_comments && klen == 6 && k[0] == 'p' &&
+                           Frame::equal(k, 6, "pinyin", 6)) {
+                    span_text(v, &pinyin, &pinyin_len);
+                }
+            }
+        }
+        if (!comment && pinyin) {
+            comment = pinyin;
+            comment_len = pinyin_len;
         }
         char label[2] = {0, 0};
         uint32_t label_len = 0;
@@ -275,14 +268,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
-    const ArrayView candidates = find_candidates(frame);
-    const uint32_t total = static_cast<uint32_t>(candidates.count);
-
-    const char* action = nullptr;
-    uint32_t action_len = 0;
-    span_text(frame.workspace_value("plugin/pime-keymap-default/action"), &action,
-              &action_len);
-
     const char* type = nullptr;
     uint32_t type_len = 0;
     frame.event.text("type", &type, &type_len);
@@ -300,6 +285,22 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, reply);
     }
 
+    const char* action = nullptr;
+    uint32_t action_len = 0;
+    span_text(frame.workspace_value("plugin/pime-keymap-default/action"), &action,
+              &action_len);
+
+    if (is_key && same(action, action_len, "escape")) {
+        Reply reply;
+        reply.handled = true;
+        reply.command = 2;
+        reply.page = 0;
+        return respond(out, cap, out_len, reply);
+    }
+
+    const ArrayView candidates = find_candidates(frame);
+    const uint32_t total = static_cast<uint32_t>(candidates.count);
+
     uint32_t page_size = g_page_size;
     uint64_t context_page = 0;
     if (frame.context.uint("page_size", &context_page) && context_page > 0)
@@ -314,13 +315,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     reply.candidates = candidates;
     reply.page = page;
     reply.page_size = page_size;
-
-    if (is_key && same(action, action_len, "escape")) {
-        reply.handled = true;
-        reply.command = 2;
-        reply.page = 0;
-        return respond(out, cap, out_len, reply);
-    }
 
     const char* raw = nullptr;
     uint32_t raw_len = 0;
@@ -404,8 +398,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     char combined[512];
     const char* text = nullptr;
     uint32_t text_len = 0;
-    if (commit && candidate_text(candidates, index, &text, &text_len)) {
-        const uint64_t consumed = candidate_consumed(candidates, index);
+    MapView picked_item;
+    if (commit && candidates.valid && index < candidates.count) {
+        picked_item = MapView::of(candidates.at(index));
+    }
+    if (commit && picked_item.valid && picked_item.text("text", &text, &text_len)) {
+        uint64_t consumed = 0;
+        picked_item.uint("consumed", &consumed);
         if (consumed > 0 && has_raw && consumed < raw_len) {
             reply.handled = true;
             reply.command = 5;

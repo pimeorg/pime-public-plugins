@@ -120,7 +120,7 @@ bool text_is(const char* text, uint32_t len, const char* expected) {
 
 uint32_t read_candidates(const Frame& frame, Candidate* out) {
     WorkspaceKey key = full_key("pime-pinyin-translate", "candidates");
-    ArrayView array = ArrayView::of(frame.workspace_value(key.text));
+    ArrayView array = ArrayView::of(frame.workspace_value(key.text, key.len));
     if (!array.valid) return 0;
     uint32_t count = 0;
     auto cursor = array.cursor();
@@ -128,20 +128,34 @@ uint32_t read_candidates(const Frame& frame, Candidate* out) {
         MapView item = cursor.map();
         if (!item.valid) continue;
         Candidate candidate{};
-        if (!item.text("text", &candidate.text, &candidate.len)) continue;
+        bool has_text = false;
         uint64_t score = 0;
-        item.uint("score", &score);
-        item.text("source", &candidate.source, &candidate.source_len);
         uint64_t words = 0;
-        item.uint("words", &words);
+        uint64_t consumed = 0;
+        auto mc = item.cursor();
+        const char* k = nullptr;
+        uint32_t klen = 0;
+        Span v;
+        while (mc.next(&k, &klen, &v)) {
+            if (klen == 4 && k[0] == 't' && Frame::equal(k, 4, "text", 4)) {
+                has_text = span_text(v, &candidate.text, &candidate.len);
+            } else if (klen == 5 && k[0] == 's' && Frame::equal(k, 5, "score", 5)) {
+                span_uint(v, &score);
+            } else if (klen == 6 && k[0] == 's' && Frame::equal(k, 6, "source", 6)) {
+                span_text(v, &candidate.source, &candidate.source_len);
+            } else if (klen == 5 && k[0] == 'w' && Frame::equal(k, 5, "words", 5)) {
+                span_uint(v, &words);
+            } else if (klen == 8 && k[0] == 'c' && Frame::equal(k, 8, "consumed", 8)) {
+                span_uint(v, &consumed);
+            }
+        }
+        if (!has_text) continue;
         candidate.words = static_cast<uint32_t>(words);
         candidate.score = static_cast<uint32_t>(score);
         candidate.base_score = candidate.score;
         candidate.comment = nullptr;
         candidate.from_corrected =
             text_is(candidate.source, candidate.source_len, "corrected");
-        uint64_t consumed = 0;
-        item.uint("consumed", &consumed);
         candidate.consumed = static_cast<uint32_t>(consumed);
         out[count++] = candidate;
     }
@@ -286,11 +300,59 @@ bool comment_is(const char* comment, const char* expected) {
                                    cstr_len(expected));
 }
 
+/* In-memory write-through caches for the plugin's private KV namespace.
+ * Reset in pime_init() and pime_shutdown(); invalidated whenever this plugin
+ * writes or deletes keys under the corresponding prefix. */
+int8_t g_usr_state = 0;   /* 0 = unknown, 1 = empty, 2 = non-empty */
+int8_t g_pick_state = 0;  /* 0 = unknown, 1 = empty, 2 = non-empty */
+bool g_hot_loaded = false;
+bool g_hot_overflow = false;
+bool g_last_loaded = false;
+bool g_last_overflow = false;
+bool g_wf_loaded = false;
+bool g_wf_overflow = false;
+
+void reset_store_caches() {
+    g_usr_state = 0;
+    g_pick_state = 0;
+    g_hot_loaded = false;
+    g_hot_overflow = false;
+    g_last_loaded = false;
+    g_last_overflow = false;
+    g_wf_loaded = false;
+    g_wf_overflow = false;
+}
+
+bool usr_may_exist() {
+    if (g_usr_state == 0) {
+        bool any = false;
+        store_scan("usr/", 4, 1, [&](const char*, uint32_t, const char*, uint32_t) {
+            any = true;
+            return false;
+        });
+        g_usr_state = any ? 2 : 1;
+    }
+    return g_usr_state == 2;
+}
+
+bool pick_may_exist() {
+    if (g_pick_state == 0) {
+        bool any = false;
+        store_scan("pick/", 5, 1, [&](const char*, uint32_t, const char*, uint32_t) {
+            any = true;
+            return false;
+        });
+        g_pick_state = any ? 2 : 1;
+    }
+    return g_pick_state == 2;
+}
+
 /* Forward declarations: these counter/key helpers are defined further down
  * (user-dict section), after this function. */
 void parse_counter(const char* value, uint32_t len, uint32_t* count,
                    uint32_t* day, uint32_t* base);
 uint32_t decayed(uint32_t count, uint32_t day);
+uint32_t decayed_on(uint32_t count, uint32_t day, uint32_t now_day);
 uint32_t make_pair_key(const char* prefix, const char* raw, uint32_t raw_len,
                        const char* text, uint32_t text_len, char* out);
 
@@ -304,7 +366,7 @@ uint32_t make_pair_key(const char* prefix, const char* raw, uint32_t raw_len,
  * A thin history (this pick == max) still gets the full boost, preserving
  * "last pick wins next time". */
 bool has_exact_pick(const char* raw, uint32_t raw_len) {
-    if (raw_len == 0) return false;
+    if (raw_len == 0 || !pick_may_exist()) return false;
     char key[kMaxKey];
     uint32_t key_len = 0;
     make_key("pick/", raw, raw_len, key, &key_len);
@@ -316,12 +378,12 @@ bool has_exact_pick(const char* raw, uint32_t raw_len) {
 
 void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
                     uint32_t count, uint32_t max_usr_count,
-                    bool only_corrected = false) {
-    if (raw_len == 0) return;
+                    uint32_t now_day, bool only_corrected = false) {
+    if (raw_len == 0 || count == 0 || !pick_may_exist()) return;
     char prefix[kMaxKey];
     uint32_t prefix_len = 0;
     make_key("pick/", raw, raw_len, prefix, &prefix_len);
-    store_scan(prefix, prefix_len, 8, [&](const char* key, uint32_t key_len,
+    store_scan(prefix, prefix_len, 8, [&](const char* /*key*/, uint32_t key_len,
                               const char* value, uint32_t value_len) {
         uint32_t boost;
         if (key_len == prefix_len) {
@@ -333,14 +395,14 @@ void apply_learning(const char* raw, uint32_t raw_len, Candidate* list,
             char uval[32];
             uint32_t uval_len = 0;
             bool found = false;
-            if (ukey_len > 0 &&
+            if (ukey_len > 0 && usr_may_exist() &&
                 store_get(ukey, ukey_len, uval, sizeof(uval), &uval_len,
                           &found) &&
                 found) {
                 uint32_t c = 0;
                 uint32_t d = 0;
                 parse_counter(uval, uval_len, &c, &d, nullptr);
-                picked_count = decayed(c, d);
+                picked_count = decayed_on(c, d, now_day);
             }
             uint32_t scale = 1000;
             if (max_usr_count > 0)
@@ -367,30 +429,7 @@ void apply_recency_batch(Candidate* list, uint32_t count, uint64_t now);
 
 void apply_recency(Candidate* list, uint32_t count, uint64_t now) {
     if (count == 0 || now == 0 || g_recent_boost == 0) return;
-    if (count > 8) {
-        apply_recency_batch(list, count, now);
-        return;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        char key[kMaxKey];
-        uint32_t key_len = 0;
-        make_key("last/", list[i].text, list[i].len, key, &key_len);
-        char value[32];
-        uint32_t value_len = 0;
-        bool found = false;
-        if (!store_get(key, key_len, value, sizeof(value), &value_len, &found) ||
-            !found)
-            continue;
-        uint64_t stamp = 0;
-        if (!parse_uint(value, value_len, &stamp) || stamp > now) continue;
-        const uint64_t age = (now - stamp) / 3600000ull * 3600000ull;
-        if (age >= kRecentWindowMs) continue;
-        const uint32_t boost = static_cast<uint32_t>(
-            static_cast<uint64_t>(g_recent_boost) *
-            (kRecentWindowMs - age) / kRecentWindowMs);
-        list[i].score += boost;
-        if (!list[i].comment) list[i].comment = "最近";
-    }
+    apply_recency_batch(list, count, now);
 }
 
 void apply_profile(Candidate* list, uint32_t count) {
@@ -403,11 +442,20 @@ void apply_profile(Candidate* list, uint32_t count) {
     }
 }
 
+bool utf8_at_most_2(const char* text, uint32_t len) {
+    uint32_t chars = 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        if ((static_cast<uint8_t>(text[i]) & 0xc0u) != 0x80u) {
+            if (++chars > 2) return false;
+        }
+    }
+    return true;
+}
+
 void apply_base_boosts(Candidate* list, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         if (list[i].consumed) continue;
-        const uint32_t chars = utf8_count(list[i].text, list[i].len);
-        if (chars <= 2)
+        if (utf8_at_most_2(list[i].text, list[i].len))
             list[i].score += g_short_boost;
         else if (list[i].words == 1)
             list[i].score += g_cohesion_boost;
@@ -427,6 +475,14 @@ bool candidate_better(const Candidate& a, const Candidate& b) {
 
 void sort_candidates(Candidate* list, uint32_t count) {
     if (count < 2) return;
+    bool sorted = true;
+    for (uint32_t i = 1; i < count; ++i) {
+        if (candidate_better(list[i], list[i - 1])) {
+            sorted = false;
+            break;
+        }
+    }
+    if (sorted) return;
     if (count <= 24) { /* insertion sort wins on tiny lists */
         for (uint32_t i = 1; i < count; ++i) {
             const Candidate value = list[i];
@@ -474,6 +530,7 @@ void learn_selection(Candidate* list, uint32_t count, uint64_t index,
     if (raw_len > 0) {
         make_key("pick/", raw, raw_len, key, &key_len);
         store_set(key, key_len, list[index].text, list[index].len);
+        g_pick_state = 2;
 
         /* The full spelling also teaches its abbreviation, so committing
          * 提交 at "tijiao" makes "tj" prefer it too. One-syllable readings
@@ -491,6 +548,7 @@ void learn_selection(Candidate* list, uint32_t count, uint64_t index,
     char stamp[24];
     const uint32_t stamp_len = format_uint(now, stamp, sizeof(stamp));
     store_set(key, key_len, stamp, stamp_len);
+    g_last_loaded = false;
 
     for (uint32_t i = 0; i < raw_len; ++i) pick->raw[i] = raw[i];
     for (uint32_t i = 0; i < list[index].len; ++i) pick->text[i] = list[index].text[i];
@@ -536,6 +594,7 @@ void undo_selection(const LastPick& pick, uint64_t now, LastPick* cleared) {
 
     make_key("last/", pick.text, pick.text_len, key, &key_len);
     store_del(key, key_len);
+    g_last_loaded = false;
     *cleared = LastPick{};
 }
 
@@ -575,16 +634,20 @@ void parse_counter(const char* value, uint32_t len, uint32_t* count,
     if (base) *base = b > 1000000 ? 1000000 : static_cast<uint32_t>(b);
 }
 
-uint32_t decayed(uint32_t count, uint32_t day) {
+uint32_t decayed_on(uint32_t count, uint32_t day, uint32_t now_day) {
     if (g_decay_days == 0 || count <= 1) return count;
-    const uint32_t now = today();
-    if (now <= day) return count;
-    uint32_t periods = (now - day) / g_decay_days;
+    if (now_day <= day) return count;
+    uint32_t periods = (now_day - day) / g_decay_days;
     while (periods > 0 && count > 1) {
         count = (count + 1) / 2;
         --periods;
     }
     return count;
+}
+
+uint32_t decayed(uint32_t count, uint32_t day) {
+    if (g_decay_days == 0 || count <= 1) return count;
+    return decayed_on(count, day, today());
 }
 
 uint32_t make_pair_key(const char* prefix, const char* raw, uint32_t raw_len,
@@ -692,10 +755,12 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
     uint32_t key_len = 0;
     make_key("wf/", text, text_len, key, &key_len);
     bump_counter(key, key_len, 1, 0);
+    g_wf_loaded = false;
 
     if (raw_len == 0 || raw_len >= kMaxRaw) return;
     key_len = make_pair_key("usr/", raw, raw_len, text, text_len, key);
     bump_counter(key, key_len, 1, base_score);
+    g_usr_state = 2;
 
     if (single_han(text, text_len) && ascii_letters(raw, raw_len) &&
         state->chain_len + text_len < kMaxKey &&
@@ -724,9 +789,9 @@ void user_learn(const char* raw, uint32_t raw_len, const char* text,
 uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                           uint32_t* count, uint32_t max,
                           uint32_t* out_max_count, bool for_corrected,
-                          uint32_t* io_injected) {
+                          uint32_t* io_injected, uint32_t now_day) {
     if (out_max_count) *out_max_count = 0;
-    if (raw_len == 0) return 0;
+    if (raw_len == 0 || !usr_may_exist()) return 0;
     char prefix[kMaxKey];
     uint32_t prefix_len =
         make_pair_key("usr/", raw, raw_len, nullptr, 0, prefix);
@@ -750,7 +815,7 @@ uint32_t apply_user_words(const char* raw, uint32_t raw_len, Candidate* list,
                    uint32_t d = 0;
                    uint32_t base = 0;
                    parse_counter(value, value_len, &c, &d, &base);
-                   c = decayed(c, d);
+                   c = decayed_on(c, d, now_day);
                    if (c == 0) return true;
                    if (c > max_count) max_count = c;
                    const uint32_t boost = g_user_boost + c * 500;
@@ -802,7 +867,8 @@ struct BoostHashTable {
     uint16_t slot_idx[kSlots];
     uint16_t entry_off[kMaxEntries];
     uint8_t entry_len[kMaxEntries];
-    uint32_t entry_val[kMaxEntries];
+    uint64_t entry_val[kMaxEntries];
+    uint32_t entry_aux[kMaxEntries];
     char arena[kArenaCap];
     uint32_t entry_count = 0;
     uint32_t arena_len = 0;
@@ -822,7 +888,8 @@ struct BoostHashTable {
         arena_len = 0;
     }
 
-    bool insert(const char* word, uint32_t len, uint32_t val) {
+    bool insert(const char* word, uint32_t len, uint64_t val,
+                uint32_t aux = 0) {
         if (len == 0 || len > 255 || entry_count >= kMaxEntries ||
             arena_len + len > kArenaCap)
             return false;
@@ -834,6 +901,7 @@ struct BoostHashTable {
                 entry_off[idx] = static_cast<uint16_t>(arena_len);
                 entry_len[idx] = static_cast<uint8_t>(len);
                 entry_val[idx] = val;
+                entry_aux[idx] = aux;
                 __builtin_memcpy(arena + arena_len, word, len);
                 arena_len += len;
                 slot_idx[slot] = static_cast<uint16_t>(idx + 1);
@@ -843,6 +911,7 @@ struct BoostHashTable {
             if (entry_len[idx] == len &&
                 Frame::equal(arena + entry_off[idx], len, word, len)) {
                 entry_val[idx] = val;
+                entry_aux[idx] = aux;
                 return true;
             }
             slot = (slot + 1) & (kSlots - 1);
@@ -850,7 +919,8 @@ struct BoostHashTable {
         return false;
     }
 
-    bool find(const char* word, uint32_t len, uint32_t* out_val) const {
+    bool find(const char* word, uint32_t len, uint64_t* out_val,
+              uint32_t* out_aux = nullptr) const {
         if (entry_count == 0 || len == 0 || len > 255) return false;
         uint32_t slot = hash_bytes(word, len) & (kSlots - 1);
         for (uint32_t p = 0; p < kSlots; ++p) {
@@ -860,6 +930,7 @@ struct BoostHashTable {
             if (entry_len[idx] == len &&
                 Frame::equal(arena + entry_off[idx], len, word, len)) {
                 *out_val = entry_val[idx];
+                if (out_aux) *out_aux = entry_aux[idx];
                 return true;
             }
             slot = (slot + 1) & (kSlots - 1);
@@ -868,41 +939,45 @@ struct BoostHashTable {
     }
 };
 
-BoostHashTable g_boost_map;
+BoostHashTable g_last_map;
+BoostHashTable g_wf_map;
+BoostHashTable g_hot_map;
 
 void apply_recency_batch(Candidate* list, uint32_t count, uint64_t now) {
-    g_boost_map.clear();
-    uint32_t scanned = 0;
-    bool overflow = false;
-    store_scan("last/", 5, BoostHashTable::kMaxEntries + 1,
-               [&](const char* key, uint32_t key_len, const char* value,
-                   uint32_t value_len) {
-                   ++scanned;
-                   if (scanned > BoostHashTable::kMaxEntries) {
-                       overflow = true;
-                       return false;
-                   }
-                   if (key_len <= 5) return true;
-                   uint64_t stamp = 0;
-                   if (!parse_uint(value, value_len, &stamp) || stamp > now)
+    if (!g_last_loaded) {
+        g_last_map.clear();
+        g_last_overflow = false;
+        uint32_t scanned = 0;
+        store_scan("last/", 5, BoostHashTable::kMaxEntries + 1,
+                   [&](const char* key, uint32_t key_len, const char* value,
+                       uint32_t value_len) {
+                       ++scanned;
+                       if (scanned > BoostHashTable::kMaxEntries) {
+                           g_last_overflow = true;
+                           return false;
+                       }
+                       if (key_len <= 5) return true;
+                       uint64_t stamp = 0;
+                       if (!parse_uint(value, value_len, &stamp)) return true;
+                       if (!g_last_map.insert(key + 5, key_len - 5, stamp)) {
+                           g_last_overflow = true;
+                           return false;
+                       }
                        return true;
-                   const uint64_t age =
-                       (now - stamp) / 3600000ull * 3600000ull;
-                   if (age >= kRecentWindowMs) return true;
-                   const uint32_t boost = static_cast<uint32_t>(
-                       static_cast<uint64_t>(g_recent_boost) *
-                       (kRecentWindowMs - age) / kRecentWindowMs);
-                   if (!g_boost_map.insert(key + 5, key_len - 5, boost)) {
-                       overflow = true;
-                       return false;
-                   }
-                   return true;
-               });
-    if (!overflow) {
-        if (g_boost_map.entry_count == 0) return;
+                   });
+        g_last_loaded = true;
+    }
+    if (!g_last_overflow) {
+        if (g_last_map.entry_count == 0) return;
         for (uint32_t i = 0; i < count; ++i) {
-            uint32_t boost = 0;
-            if (!g_boost_map.find(list[i].text, list[i].len, &boost)) continue;
+            uint64_t stamp = 0;
+            if (!g_last_map.find(list[i].text, list[i].len, &stamp)) continue;
+            if (stamp > now) continue;
+            const uint64_t age = (now - stamp) / 3600000ull * 3600000ull;
+            if (age >= kRecentWindowMs) continue;
+            const uint32_t boost = static_cast<uint32_t>(
+                static_cast<uint64_t>(g_recent_boost) *
+                (kRecentWindowMs - age) / kRecentWindowMs);
             list[i].score += boost;
             if (!list[i].comment) list[i].comment = "最近";
         }
@@ -930,43 +1005,49 @@ void apply_recency_batch(Candidate* list, uint32_t count, uint64_t now) {
     }
 }
 
-uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
+uint32_t apply_word_frequency(Candidate* list, uint32_t count,
+                              uint32_t now_day) {
     if (count == 0 || g_word_boost == 0) return 0;
-    if (count > 8) {
-        g_boost_map.clear();
+    if (!g_wf_loaded) {
+        g_wf_map.clear();
+        g_wf_overflow = false;
         uint32_t scanned = 0;
-        bool overflow = false;
         store_scan("wf/", 3, BoostHashTable::kMaxEntries + 1,
                    [&](const char* key, uint32_t key_len, const char* value,
                        uint32_t value_len) {
                        ++scanned;
                        if (scanned > BoostHashTable::kMaxEntries) {
-                           overflow = true;
+                           g_wf_overflow = true;
                            return false;
                        }
                        if (key_len <= 3) return true;
                        uint32_t c = 0, d = 0;
                        parse_counter(value, value_len, &c, &d);
-                       c = decayed(c, d);
                        if (c == 0) return true;
-                       if (!g_boost_map.insert(key + 3, key_len - 3, c)) {
-                           overflow = true;
+                       if (!g_wf_map.insert(key + 3, key_len - 3, c, d)) {
+                           g_wf_overflow = true;
                            return false;
                        }
                        return true;
                    });
-        if (!overflow) {
-            if (g_boost_map.entry_count == 0) return 0;
-            uint32_t hits = 0;
-            for (uint32_t i = 0; i < count; ++i) {
-                uint32_t c = 0;
-                if (!g_boost_map.find(list[i].text, list[i].len, &c)) continue;
-                list[i].score += g_word_boost + c * 1000;
-                if (!list[i].comment) list[i].comment = "常用";
-                ++hits;
-            }
-            return hits;
+        g_wf_loaded = true;
+    }
+    if (!g_wf_overflow) {
+        if (g_wf_map.entry_count == 0) return 0;
+        uint32_t hits = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint64_t raw_c = 0;
+            uint32_t d = 0;
+            if (!g_wf_map.find(list[i].text, list[i].len, &raw_c, &d))
+                continue;
+            const uint32_t c =
+                decayed_on(static_cast<uint32_t>(raw_c), d, now_day);
+            if (c == 0) continue;
+            list[i].score += g_word_boost + c * 1000;
+            if (!list[i].comment) list[i].comment = "常用";
+            ++hits;
         }
+        return hits;
     }
     uint32_t hits = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -983,7 +1064,7 @@ uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
         uint32_t c = 0;
         uint32_t d = 0;
         parse_counter(value, value_len, &c, &d);
-        c = decayed(c, d);
+        c = decayed_on(c, d, now_day);
         if (c == 0) continue;
         list[i].score += g_word_boost + c * 1000;
         if (!list[i].comment) list[i].comment = "常用";
@@ -994,16 +1075,16 @@ uint32_t apply_word_frequency(Candidate* list, uint32_t count) {
 
 uint32_t apply_hotwords(Candidate* list, uint32_t count) {
     if (count == 0) return 0;
-    if (count > 4) {
-        g_boost_map.clear();
+    if (!g_hot_loaded) {
+        g_hot_map.clear();
+        g_hot_overflow = false;
         uint32_t scanned = 0;
-        bool overflow = false;
         store_scan("hot/", 4, BoostHashTable::kMaxEntries + 1,
                    [&](const char* key, uint32_t key_len, const char* value,
                        uint32_t value_len) {
                        ++scanned;
                        if (scanned > BoostHashTable::kMaxEntries) {
-                           overflow = true;
+                           g_hot_overflow = true;
                            return false;
                        }
                        if (key_len <= 4) return true;
@@ -1011,25 +1092,25 @@ uint32_t apply_hotwords(Candidate* list, uint32_t count) {
                        if (!parse_uint(value, value_len, &weight)) return true;
                        const uint32_t clamped = static_cast<uint32_t>(
                            weight > 1000000 ? 1000000 : weight);
-                       if (!g_boost_map.insert(key + 4, key_len - 4, clamped)) {
-                           overflow = true;
+                       if (!g_hot_map.insert(key + 4, key_len - 4, clamped)) {
+                           g_hot_overflow = true;
                            return false;
                        }
                        return true;
                    });
-        if (!overflow) {
-            if (g_boost_map.entry_count == 0) return 0;
-            uint32_t hits = 0;
-            for (uint32_t i = 0; i < count; ++i) {
-                uint32_t weight = 0;
-                if (!g_boost_map.find(list[i].text, list[i].len, &weight))
-                    continue;
-                list[i].score += g_hotword_boost + weight;
-                if (!list[i].comment) list[i].comment = "热词";
-                ++hits;
-            }
-            return hits;
+        g_hot_loaded = true;
+    }
+    if (!g_hot_overflow) {
+        if (g_hot_map.entry_count == 0) return 0;
+        uint32_t hits = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint64_t weight = 0;
+            if (!g_hot_map.find(list[i].text, list[i].len, &weight)) continue;
+            list[i].score += g_hotword_boost + static_cast<uint32_t>(weight);
+            if (!list[i].comment) list[i].comment = "热词";
+            ++hits;
         }
+        return hits;
     }
     uint32_t hits = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1291,6 +1372,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_hotword_boost = 12000;
     g_word_boost = 6000;
     g_decay_days = 30;
+    reset_store_caches();
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -1355,6 +1437,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         !(corr_raw_len == raw_len &&
           Frame::equal(corr_raw, corr_raw_len, raw, raw_len));
     const uint64_t now = host_time(1);
+    const uint32_t now_day =
+        static_cast<uint32_t>((now / 86400000ull) & 0xffffffffu);
 
     const char* type = nullptr;
     uint32_t type_len = 0;
@@ -1384,6 +1468,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 uint32_t wf_len = 0;
                 make_key("wf/", pick.text, pick.text_len, key, &wf_len);
                 decrement_counter(key, wf_len);
+                g_wf_loaded = false;
             }
         }
         undo_selection(pick, now, &pick);
@@ -1394,14 +1479,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     /* Hotword payloads arrive from the host/cloud service (pime-cloud-hotwords
      * verifies the signature; the host forwards the payload here). */
-    uint32_t loaded_hotwords = 0;
     if (has_type && text_is(type, type_len, "hotword.update")) {
         const char* payload = nullptr;
         uint32_t payload_len = 0;
-        if (frame.event.text("payload", &payload, &payload_len))
-            loaded_hotwords = load_hotwords(payload, payload_len);
+        if (frame.event.text("payload", &payload, &payload_len)) {
+            (void)load_hotwords(payload, payload_len);
+            g_hot_loaded = false;
+        }
     } else if (has_type && text_is(type, type_len, "hotword.clear")) {
         clear_hotwords();
+        g_hot_loaded = false;
+    }
+
+    if (count == 0 && raw_len == 0 && !is_candidate && !is_key && !is_text) {
+        return respond(out, cap, out_len, candidates, 0, &pick, 0, 0);
     }
 
     /* The displayed list may be a merged view from an earlier plugin; then the
@@ -1446,20 +1537,21 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t max_usr_count = 0;
     uint32_t learned = apply_user_words(raw, raw_len, candidates, &count,
                                         g_max_candidates, &max_usr_count, false,
-                                        &injected);
-    apply_learning(raw, raw_len, candidates, count, max_usr_count, false);
+                                        &injected, now_day);
+    apply_learning(raw, raw_len, candidates, count, max_usr_count, now_day,
+                   false);
     if (has_corr_raw && !has_exact_pick(raw, raw_len)) {
         uint32_t corr_max_usr = 0;
         learned += apply_user_words(corr_raw, corr_raw_len, candidates, &count,
                                     g_max_candidates, &corr_max_usr, true,
-                                    &injected);
+                                    &injected, now_day);
         apply_learning(corr_raw, corr_raw_len, candidates, count, corr_max_usr,
-                       true);
+                       now_day, true);
     }
     apply_base_boosts(candidates, count);
     const uint32_t hotword_hits = apply_hotwords(candidates, count);
     apply_recency(candidates, count, now);
-    apply_word_frequency(candidates, count);
+    apply_word_frequency(candidates, count, now_day);
     apply_profile(candidates, count);
     sort_candidates(candidates, count);
     if (count > g_max_candidates) count = g_max_candidates;
@@ -1503,6 +1595,7 @@ PIME_EXPORT void pime_shutdown(void) {
     g_hotword_boost = 12000;
     g_word_boost = 6000;
     g_decay_days = 30;
+    reset_store_caches();
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

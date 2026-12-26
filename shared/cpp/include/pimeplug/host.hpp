@@ -25,13 +25,7 @@ enum : uint8_t {
 };
 
 inline bool envelope_ok(const uint8_t* data, uint32_t len, Span* result) {
-    Frame frame;
-    if (!frame.parse(data, len)) return false;
-    uint64_t status = 1;
-    if (!frame.root.uint("status", &status)) return false;
-    if (status != 0) return false;
-    if (result) *result = frame.root.get("result");
-    return true;
+    return envelope_ok_fast(data, len, result);
 }
 
 inline bool call(uint8_t op, const uint8_t* in, uint32_t in_len, uint8_t* out,
@@ -76,7 +70,7 @@ inline bool store_get(const char* key, uint32_t key_len, char* out,
     uint32_t len = 0;
     if (!map.text("value", &value, &len)) return false;
     if (len > cap) len = cap;
-    for (uint32_t i = 0; i < len; ++i) out[i] = value[i];
+    if (len > 0) __builtin_memcpy(out, value, len);
     if (out_len) *out_len = len;
     return true;
 }
@@ -130,8 +124,9 @@ void store_scan(const char* prefix, uint32_t prefix_len, uint32_t limit, F&& fn)
     if (!host_detail::envelope_ok(response, response_len, &result)) return;
     ArrayView array = ArrayView::of(result);
     if (!array.valid) return;
+    auto cur = array.cursor();
     for (uint64_t i = 0; i < array.count; ++i) {
-        MapView item = MapView::of(array.at(i));
+        MapView item = cur.map();
         const char* key = nullptr;
         const char* value = nullptr;
         uint32_t key_len = 0;

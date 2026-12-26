@@ -36,6 +36,11 @@ bool g_enabled = true;
 bool g_remember = true;
 bool g_observe = true;
 char g_default_mode[3] = "zh";
+char g_cached_app[kMaxApp] = {};
+uint32_t g_cached_app_len = 0;
+char g_cached_mode[3] = "zh";
+bool g_cached_valid = false;
+bool g_cached_persisted = false;
 
 struct Mode {
     char app[kMaxApp];
@@ -94,33 +99,59 @@ uint32_t store_key(const Mode& entry, char* out, uint32_t cap) {
 }
 
 void load_mode(Mode* entry) {
+    if (g_cached_valid && g_cached_app_len == entry->app_len &&
+        Frame::equal(g_cached_app, g_cached_app_len, entry->app,
+                     entry->app_len)) {
+        entry->mode[0] = g_cached_mode[0];
+        entry->mode[1] = g_cached_mode[1];
+        entry->mode_len = 2;
+        return;
+    }
     char key[kMaxApp + 8];
     const uint32_t key_len = store_key(*entry, key, sizeof(key));
     char value[8];
     uint32_t value_len = 0;
     bool found = false;
-    if (!store_get(key, key_len, value, sizeof(value), &value_len, &found) ||
-        !found) {
-        for (uint32_t i = 0; i < 2; ++i) entry->mode[i] = g_default_mode[i];
-        entry->mode_len = 2;
-        return;
-    }
-    if (value_len == 2 && (Frame::equal(value, 2, "en", 2) ||
-                           Frame::equal(value, 2, "zh", 2))) {
+    bool persisted = false;
+    if (store_get(key, key_len, value, sizeof(value), &value_len, &found) &&
+        found && value_len == 2 &&
+        (Frame::equal(value, 2, "en", 2) || Frame::equal(value, 2, "zh", 2))) {
         entry->mode[0] = value[0];
         entry->mode[1] = value[1];
         entry->mode_len = 2;
-        return;
+        persisted = true;
+    } else {
+        entry->mode[0] = g_default_mode[0];
+        entry->mode[1] = g_default_mode[1];
+        entry->mode_len = 2;
     }
-    for (uint32_t i = 0; i < 2; ++i) entry->mode[i] = g_default_mode[i];
-    entry->mode_len = 2;
+    for (uint32_t i = 0; i < entry->app_len; ++i) g_cached_app[i] = entry->app[i];
+    g_cached_app[entry->app_len] = '\0';
+    g_cached_app_len = entry->app_len;
+    g_cached_mode[0] = entry->mode[0];
+    g_cached_mode[1] = entry->mode[1];
+    g_cached_valid = true;
+    g_cached_persisted = persisted;
 }
 
 void store_mode(const Mode& entry) {
     if (!g_remember || !entry.has_app) return;
+    if (g_cached_valid && g_cached_persisted &&
+        g_cached_app_len == entry.app_len &&
+        Frame::equal(g_cached_app, g_cached_app_len, entry.app, entry.app_len) &&
+        g_cached_mode[0] == entry.mode[0] && g_cached_mode[1] == entry.mode[1]) {
+        return;
+    }
     char key[kMaxApp + 8];
     const uint32_t key_len = store_key(entry, key, sizeof(key));
     store_set(key, key_len, entry.mode, entry.mode_len);
+    for (uint32_t i = 0; i < entry.app_len; ++i) g_cached_app[i] = entry.app[i];
+    g_cached_app[entry.app_len] = '\0';
+    g_cached_app_len = entry.app_len;
+    g_cached_mode[0] = entry.mode[0];
+    g_cached_mode[1] = entry.mode[1];
+    g_cached_valid = true;
+    g_cached_persisted = true;
 }
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
@@ -153,6 +184,9 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_observe = true;
     g_default_mode[0] = 'z';
     g_default_mode[1] = 'h';
+    g_cached_valid = false;
+    g_cached_persisted = false;
+    g_cached_app_len = 0;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -220,6 +254,9 @@ PIME_EXPORT void pime_shutdown(void) {
     g_observe = true;
     g_default_mode[0] = 'z';
     g_default_mode[1] = 'h';
+    g_cached_valid = false;
+    g_cached_persisted = false;
+    g_cached_app_len = 0;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

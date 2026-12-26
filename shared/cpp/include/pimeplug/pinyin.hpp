@@ -52,32 +52,95 @@ inline const char* syllable_list() {
            "zhuo zi zong zou zu zuan zui zun zuo ";
 }
 
-inline bool is_syllable(const char* text, uint32_t len) {
+namespace pinyin_detail {
+
+constexpr uint32_t kSlots = 2048;
+constexpr uint32_t kFullBit = 0x80000000u;
+constexpr uint32_t kKeyMask = 0x7fffffffu;
+
+struct Table {
+    uint32_t slots[kSlots];
+    bool ready;
+};
+
+inline Table& table() {
+    static Table t = {{}, false};
+    return t;
+}
+
+inline uint32_t pack(const char* text, uint32_t len) {
+    if (len == 0 || len > 6) return 0;
+    uint32_t code = 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        const uint32_t c = static_cast<uint8_t>(text[i]);
+        if (c < 'a' || c > 'z') return 0;
+        code = (code << 5) | (c - 'a' + 1u);
+    }
+    return code;
+}
+
+inline uint32_t slot_of(uint32_t code) {
+    return ((code * 2654435761u) >> 21) & (kSlots - 1u);
+}
+
+inline void insert(Table& t, uint32_t code, bool full) {
+    uint32_t slot = slot_of(code);
+    for (uint32_t p = 0; p < kSlots; ++p) {
+        const uint32_t cur = t.slots[slot];
+        if (cur == 0) {
+            t.slots[slot] = code | (full ? kFullBit : 0u);
+            return;
+        }
+        if ((cur & kKeyMask) == code) {
+            if (full) t.slots[slot] = cur | kFullBit;
+            return;
+        }
+        slot = (slot + 1u) & (kSlots - 1u);
+    }
+}
+
+inline void ensure_ready(Table& t) {
+    if (t.ready) return;
     const char* list = syllable_list();
     uint32_t i = 0;
     while (list[i]) {
         while (list[i] == ' ') ++i;
+        if (!list[i]) break;
         const uint32_t start = i;
         while (list[i] && list[i] != ' ') ++i;
-        if (i - start == len &&
-            Frame::equal(list + start, len, text, len))
-            return true;
+        const uint32_t len = i - start;
+        uint32_t code = 0;
+        for (uint32_t k = 0; k < len; ++k) {
+            code = (code << 5) | static_cast<uint32_t>(list[start + k] - 'a' + 1);
+            insert(t, code, k + 1 == len);
+        }
     }
-    return false;
+    t.ready = true;
+}
+
+inline uint32_t lookup(const char* text, uint32_t len) {
+    const uint32_t code = pack(text, len);
+    if (code == 0) return 0;
+    Table& t = table();
+    if (!t.ready) ensure_ready(t);
+    uint32_t slot = slot_of(code);
+    for (uint32_t p = 0; p < kSlots; ++p) {
+        const uint32_t cur = t.slots[slot];
+        if (cur == 0) return 0;
+        if ((cur & kKeyMask) == code) return cur;
+        slot = (slot + 1u) & (kSlots - 1u);
+    }
+    return 0;
+}
+
+}  // namespace pinyin_detail
+
+inline bool is_syllable(const char* text, uint32_t len) {
+    return (pinyin_detail::lookup(text, len) & pinyin_detail::kFullBit) != 0;
 }
 
 inline bool is_syllable_prefix(const char* text, uint32_t len) {
-    if (len == 0 || len > 6) return false;
-    const char* list = syllable_list();
-    uint32_t i = 0;
-    while (list[i]) {
-        while (list[i] == ' ') ++i;
-        const uint32_t start = i;
-        while (list[i] && list[i] != ' ') ++i;
-        if (i - start >= len && Frame::equal(list + start, len, text, len))
-            return true;
-    }
-    return false;
+    return pinyin_detail::lookup(text, len) != 0;
 }
 
 /* Splits a toneless syllable into initial (up to 2 bytes) and final. */

@@ -21,7 +21,16 @@ extern "C" {
 __attribute__((weak)) void* memset(void* dst, int value, __SIZE_TYPE__ n) {
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char byte = static_cast<unsigned char>(value);
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+    __SIZE_TYPE__ i = 0;
+    if (n >= 8) {
+        const unsigned long long word =
+            static_cast<unsigned long long>(byte) * 0x0101010101010101ULL;
+        for (; i + 8 <= n; i += 8) {
+            *reinterpret_cast<unsigned long long*>(out + i) = word;
+            asm volatile("" ::: "memory");
+        }
+    }
+    for (; i < n; ++i) {
         out[i] = byte;
         asm volatile("" ::: "memory");
     }
@@ -31,7 +40,13 @@ __attribute__((weak)) void* memset(void* dst, int value, __SIZE_TYPE__ n) {
 __attribute__((weak)) void* memcpy(void* dst, const void* src, __SIZE_TYPE__ n) {
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char* in = static_cast<const unsigned char*>(src);
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+    __SIZE_TYPE__ i = 0;
+    for (; i + 8 <= n; i += 8) {
+        *reinterpret_cast<unsigned long long*>(out + i) =
+            *reinterpret_cast<const unsigned long long*>(in + i);
+        asm volatile("" ::: "memory");
+    }
+    for (; i < n; ++i) {
         out[i] = in[i];
         asm volatile("" ::: "memory");
     }
@@ -42,13 +57,27 @@ __attribute__((weak)) void* memmove(void* dst, const void* src, __SIZE_TYPE__ n)
     unsigned char* out = static_cast<unsigned char*>(dst);
     const unsigned char* in = static_cast<const unsigned char*>(src);
     if (out < in) {
-        for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+        __SIZE_TYPE__ i = 0;
+        for (; i + 8 <= n; i += 8) {
+            *reinterpret_cast<unsigned long long*>(out + i) =
+                *reinterpret_cast<const unsigned long long*>(in + i);
+            asm volatile("" ::: "memory");
+        }
+        for (; i < n; ++i) {
             out[i] = in[i];
             asm volatile("" ::: "memory");
         }
     } else if (out > in) {
-        for (__SIZE_TYPE__ i = n; i > 0; --i) {
-            out[i - 1] = in[i - 1];
+        __SIZE_TYPE__ i = n;
+        while (i >= 8) {
+            i -= 8;
+            *reinterpret_cast<unsigned long long*>(out + i) =
+                *reinterpret_cast<const unsigned long long*>(in + i);
+            asm volatile("" ::: "memory");
+        }
+        while (i > 0) {
+            --i;
+            out[i] = in[i];
             asm volatile("" ::: "memory");
         }
     }
@@ -58,7 +87,20 @@ __attribute__((weak)) void* memmove(void* dst, const void* src, __SIZE_TYPE__ n)
 __attribute__((weak)) int memcmp(const void* lhs, const void* rhs, __SIZE_TYPE__ n) {
     const unsigned char* a = static_cast<const unsigned char*>(lhs);
     const unsigned char* b = static_cast<const unsigned char*>(rhs);
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) {
+    __SIZE_TYPE__ i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const unsigned long long va =
+            *reinterpret_cast<const unsigned long long*>(a + i);
+        const unsigned long long vb =
+            *reinterpret_cast<const unsigned long long*>(b + i);
+        if (va != vb) {
+            for (__SIZE_TYPE__ j = 0; j < 8; ++j) {
+                if (a[i + j] != b[i + j])
+                    return a[i + j] < b[i + j] ? -1 : 1;
+            }
+        }
+    }
+    for (; i < n; ++i) {
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
     }
     return 0;

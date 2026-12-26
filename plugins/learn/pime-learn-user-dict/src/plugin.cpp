@@ -70,6 +70,32 @@ uint32_t g_decay_days = 30;
 uint32_t g_undo_window_ms = 10000;
 uint32_t g_max_candidates = 8;
 uint32_t g_max_recent = 8;
+int8_t g_pair_state = 0; /* 0 = unknown, 1 = empty, 2 = non-empty */
+int8_t g_next_state = 0; /* 0 = unknown, 1 = empty, 2 = non-empty */
+
+bool pair_may_exist() {
+    if (g_pair_state == 0) {
+        bool any = false;
+        store_scan("pair/", 5, 1, [&](const char*, uint32_t, const char*, uint32_t) {
+            any = true;
+            return false;
+        });
+        g_pair_state = any ? 2 : 1;
+    }
+    return g_pair_state == 2;
+}
+
+bool next_may_exist() {
+    if (g_next_state == 0) {
+        bool any = false;
+        store_scan("next/", 5, 1, [&](const char*, uint32_t, const char*, uint32_t) {
+            any = true;
+            return false;
+        });
+        g_next_state = any ? 2 : 1;
+    }
+    return g_next_state == 2;
+}
 
 struct Item {
     char text[kMaxText];
@@ -293,11 +319,12 @@ void load_state(const Frame& frame, State* state) {
 
     ArrayView recent = ArrayView::of(root.get("recent"));
     if (recent.valid) {
-        for (uint64_t i = 0; i < recent.count && state->recent_count < g_max_recent;
-             ++i) {
+        auto cur = recent.cursor();
+        Span s;
+        while (state->recent_count < g_max_recent && cur.next(&s)) {
             const char* item = nullptr;
             uint32_t item_len = 0;
-            if (!span_text(recent.at(i), &item, &item_len)) continue;
+            if (!span_text(s, &item, &item_len)) continue;
             if (!copy_text(state->recent[state->recent_count], &item_len, item,
                            item_len))
                 continue;
@@ -556,22 +583,38 @@ bool read_existing(const Frame& frame, Item* items, uint32_t* count) {
             if (!item.valid) continue;
             const char* text = nullptr;
             uint32_t text_len = 0;
-            if (!item.text("text", &text, &text_len)) continue;
+            const char* comment = nullptr;
+            uint32_t comment_len = 0;
+            const char* source = nullptr;
+            uint32_t source_len = 0;
+            uint64_t score = 0;
+            auto mc = item.cursor();
+            const char* k = nullptr;
+            uint32_t klen = 0;
+            Span v;
+            while (mc.next(&k, &klen, &v)) {
+                if (klen == 4 && k[0] == 't' && Frame::equal(k, 4, "text", 4)) {
+                    span_text(v, &text, &text_len);
+                } else if (klen == 7 && k[0] == 'c' &&
+                           Frame::equal(k, 7, "comment", 7)) {
+                    span_text(v, &comment, &comment_len);
+                } else if (klen == 6 && k[0] == 's' &&
+                           Frame::equal(k, 6, "source", 6)) {
+                    span_text(v, &source, &source_len);
+                } else if (klen == 5 && k[0] == 's' &&
+                           Frame::equal(k, 5, "score", 5)) {
+                    span_uint(v, &score);
+                }
+            }
+            if (!text || text_len == 0) continue;
             Item& out = items[(*count)++];
             if (!copy_text(out.text, &out.text_len, text, text_len)) {
                 --(*count);
                 continue;
             }
-            const char* comment = nullptr;
-            uint32_t comment_len = 0;
-            if (item.text("comment", &comment, &comment_len))
+            if (comment && comment_len > 0)
                 copy_text(out.comment, &out.comment_len, comment, comment_len);
-            const char* source = nullptr;
-            uint32_t source_len = 0;
-            if (item.text("source", &source, &source_len))
-                set_source(&out, source, source_len);
-            uint64_t score = 0;
-            item.uint("score", &score);
+            if (source && source_len > 0) set_source(&out, source, source_len);
             out.score = static_cast<uint32_t>(score);
         }
         return true;
@@ -589,12 +632,20 @@ bool has_text(const Item* items, uint32_t count, const char* text,
     return false;
 }
 
+char g_cached_next_key[kMaxText];
+uint32_t g_cached_next_key_len = 0;
+Item g_cached_next_items[kMaxItems];
+uint32_t g_cached_next_count = 0;
+bool g_cached_next_valid = false;
+
 /* Learned words for the current reading, before the existing candidates. */
 void learned_for_raw(const char* raw, uint32_t raw_len, Item* items,
                      uint32_t* count) {
-    if (raw_len == 0) return;
+    if (raw_len == 0 || !pair_may_exist()) return;
     char prefix[kMaxKey];
-    const uint32_t prefix_len = make_key("pair/", raw, raw_len, nullptr, 0, prefix);
+    uint32_t prefix_len = make_key("pair/", raw, raw_len, nullptr, 0, prefix);
+    if (prefix_len + 1 >= kMaxKey) return;
+    prefix[prefix_len++] = '\x1f';
 
     struct Found {
         char word[kMaxText];
@@ -607,12 +658,9 @@ void learned_for_raw(const char* raw, uint32_t raw_len, Item* items,
                                                  uint32_t key_len,
                                                  const char* value,
                                                  uint32_t value_len) {
-        // A longer reading that merely starts with `raw` also matches the
-        // prefix; only the exact reading has the separator right here.
-        if (key_len <= prefix_len + 1 || key[prefix_len] != '\x1f')
-            return true;
-        const char* word = key + prefix_len + 1;
-        const uint32_t word_len = key_len - prefix_len - 1;
+        if (key_len <= prefix_len) return true;
+        const char* word = key + prefix_len;
+        const uint32_t word_len = key_len - prefix_len;
         if (word_len >= kMaxText || !clean_word(word, word_len)) return true;
         Counter counter;
         parse_counter(value, value_len, &counter);
@@ -652,7 +700,15 @@ void learned_for_raw(const char* raw, uint32_t raw_len, Item* items,
  * word, and then nothing is predicted rather than guessing from stale text. */
 void bigram_next(const char* next_key, uint32_t next_key_len, Item* items,
                  uint32_t* count) {
-    if (next_key_len == 0) return;
+    if (next_key_len == 0 || !next_may_exist()) return;
+    if (g_cached_next_valid && next_key_len == g_cached_next_key_len &&
+        Frame::equal(g_cached_next_key, g_cached_next_key_len, next_key,
+                     next_key_len)) {
+        for (uint32_t i = 0; i < g_cached_next_count; ++i)
+            items[i] = g_cached_next_items[i];
+        *count = g_cached_next_count;
+        return;
+    }
     char prefix[kMaxKey];
     const uint32_t prefix_len =
         make_key("next/", next_key, next_key_len, nullptr, 0, prefix);
@@ -762,6 +818,11 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_undo_window_ms = 10000;
     g_max_candidates = 8;
     g_max_recent = 8;
+    g_pair_state = 0;
+    g_next_state = 0;
+    g_cached_next_valid = false;
+    g_cached_next_key_len = 0;
+    g_cached_next_count = 0;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -799,7 +860,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (g_enabled) committed_len = read_committed(frame, committed, sizeof(committed));
     const char* action = nullptr;
     const uint32_t action_len = read_action(frame, &action);
-    const uint64_t now = host_time(1);
+    const bool may_undo =
+        committed_len == 0 && state.undo_word_len > 0 &&
+        text_equal(action, action_len, "backspace");
+    const uint64_t now = (committed_len > 0 || may_undo) ? host_time(1) : 0;
 
     if (committed_len > 0) {
         /* The word the new bigram hangs off; the undo record needs the same
@@ -822,6 +886,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (raw_len > 0) {
             key_len = make_key("pair/", raw, raw_len, committed, committed_len, key);
             bump_counter(key, key_len, 1);
+            g_pair_state = 2;
         }
 
         /* User bigram keyed on the text before the caret. */
@@ -829,6 +894,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             key_len = make_key("next/", bigram_key, bigram_key_len, committed,
                                committed_len, key);
             bump_counter(key, key_len, 1);
+            g_next_state = 2;
+            g_cached_next_valid = false;
         }
 
         /* Continuous word creation: single characters join into a word. */
@@ -849,6 +916,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             key_len = make_key("pair/", state.chain_raw, state.chain_raw_len,
                                state.chain, state.chain_len, key);
             bump_counter(key, key_len, 1);
+            g_pair_state = 2;
             append_log(&state, "new", state.chain_raw, state.chain_raw_len,
                        state.chain, state.chain_len);
             if (state.seq < kMaxLog) ++state.seq;
@@ -864,8 +932,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         /* The caret now sits after the committed word. The host's next report
          * overwrites this; until then the prediction key has to see the word. */
         append_text(state.ctx, &state.ctx_len, committed, committed_len);
-    } else if (text_equal(action, action_len, "backspace") &&
-               state.undo_word_len > 0 &&
+    } else if (may_undo &&
                now >= state.undo_ms &&
                now - state.undo_ms <= g_undo_window_ms) {
         char key[kMaxKey];
@@ -881,6 +948,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             key_len = make_key("next/", state.undo_next, state.undo_next_len,
                                state.undo_word, state.undo_word_len, key);
             decrement_counter(key, key_len);
+            g_cached_next_valid = false;
         }
         append_log(&state, "undo", state.undo_raw, state.undo_raw_len,
                    state.undo_word, state.undo_word_len);
@@ -935,6 +1003,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (g_enabled) {
         next_key_len = prediction_key(state, next_key, sizeof(next_key));
         bigram_next(next_key, next_key_len, next, &next_count);
+        if (next_key_len > 0 && next_may_exist() &&
+            (!g_cached_next_valid || next_key_len != g_cached_next_key_len ||
+             !Frame::equal(g_cached_next_key, g_cached_next_key_len, next_key,
+                           next_key_len)) &&
+            next_key_len < sizeof(g_cached_next_key)) {
+            __builtin_memcpy(g_cached_next_key, next_key, next_key_len);
+            g_cached_next_key_len = next_key_len;
+            for (uint32_t i = 0; i < next_count; ++i)
+                g_cached_next_items[i] = next[i];
+            g_cached_next_count = next_count;
+            g_cached_next_valid = true;
+        }
     }
     if (next_count > g_max_candidates) next_count = g_max_candidates;
 
@@ -955,6 +1035,11 @@ PIME_EXPORT void pime_shutdown(void) {
     g_undo_window_ms = 10000;
     g_max_candidates = 8;
     g_max_recent = 8;
+    g_pair_state = 0;
+    g_next_state = 0;
+    g_cached_next_valid = false;
+    g_cached_next_key_len = 0;
+    g_cached_next_count = 0;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

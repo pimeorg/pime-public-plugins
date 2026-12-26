@@ -29,13 +29,7 @@ enum : uint8_t {
 };
 
 inline bool envelope_ok(const uint8_t* data, uint32_t len, Span* result) {
-    Frame frame;
-    if (!frame.parse(data, len)) return false;
-    uint64_t status = 1;
-    if (!frame.root.uint("status", &status)) return false;
-    if (status != 0) return false;
-    if (result) *result = frame.root.get("result");
-    return true;
+    return envelope_ok_fast(data, len, result);
 }
 
 inline bool asset_call(uint8_t op, const uint8_t* in, uint32_t in_len,
@@ -102,8 +96,9 @@ inline bool asset_list(const char* prefix, F&& fn) {
     if (!detail::envelope_ok(response, response_len, &result)) return false;
     ArrayView arr = ArrayView::of(result);
     if (!arr.valid) return false;
-    for (uint64_t i = 0; i < arr.count; ++i) {
-        Span item = arr.at(i);
+    auto cur = arr.cursor();
+    Span item;
+    while (cur.next(&item)) {
         if (!item.valid() || item.major() != 3) continue;
         const uint8_t* p = item.p;
         uint8_t major = 0;
@@ -138,10 +133,11 @@ inline bool asset_size(AssetHandle handle, uint32_t* size) {
     return true;
 }
 
-/* Reads `len` bytes at `offset` into `out`. `cap` must hold the envelope and
- * the payload (the payload is moved to the front before returning). */
-inline bool asset_read(AssetHandle handle, uint32_t offset, uint32_t len,
-                       uint8_t* out, uint32_t cap, uint32_t* out_len) {
+/* Reads `len` bytes at `offset` into `buf` and returns a pointer directly to
+ * the payload inside `buf` without shifting it via memmove. */
+inline bool asset_read_view(AssetHandle handle, uint32_t offset, uint32_t len,
+                            uint8_t* buf, uint32_t cap,
+                            const uint8_t** out_ptr, uint32_t* out_len) {
     uint8_t request[196];
     Writer w(request, sizeof(request));
     w.map(3);
@@ -154,19 +150,31 @@ inline bool asset_read(AssetHandle handle, uint32_t offset, uint32_t len,
     if (!w.ok()) return false;
 
     uint32_t response_len = 0;
-    if (!detail::asset_call(detail::kAssetRead, request, w.size(), out, cap,
+    if (!detail::asset_call(detail::kAssetRead, request, w.size(), buf, cap,
                             &response_len))
         return false;
     Span result;
-    if (!detail::envelope_ok(out, response_len, &result)) return false;
+    if (!detail::envelope_ok(buf, response_len, &result)) return false;
     if (result.major() != 2) return false;
     const uint8_t* p = result.p;
     uint8_t major = 0;
     uint64_t n = 0;
     if (!read_head(&p, result.e, &major, &n)) return false;
     if (n > static_cast<uint64_t>(result.e - p)) return false;
-    if (n > 0) __builtin_memmove(out, p, static_cast<size_t>(n));
+    if (out_ptr) *out_ptr = p;
     if (out_len) *out_len = static_cast<uint32_t>(n);
+    return true;
+}
+
+/* Reads `len` bytes at `offset` into `out`. `cap` must hold the envelope and
+ * the payload (the payload is moved to the front before returning). */
+inline bool asset_read(AssetHandle handle, uint32_t offset, uint32_t len,
+                       uint8_t* out, uint32_t cap, uint32_t* out_len) {
+    const uint8_t* p = nullptr;
+    uint32_t n = 0;
+    if (!asset_read_view(handle, offset, len, out, cap, &p, &n)) return false;
+    if (n > 0 && p != out) __builtin_memmove(out, p, static_cast<size_t>(n));
+    if (out_len) *out_len = n;
     return true;
 }
 

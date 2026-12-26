@@ -1,5 +1,14 @@
 # pime-public-plugin 进度
 
+## 共享 SDK 与全链插件极限低延迟优化（2026-12-27）
+
+- **背景与需求**：用户在 Windows 11 环境下反馈输入法延迟偏高，要求对内核、共享 SDK 及核心插件做全栈极限性能优化，且保持输出逐字节等价。
+- **核心改动**：
+  - **共享 SDK (`pimeplug`)**：迭代式 `skip_value()`、`MapView::Cursor` 单遍解析、内联 `Frame::equal()` 与 `pdict_detail::cmp_bytes()`（消除 WASM 热循环 `call $memcmp`）、`envelope_ok_fast()` 与零 `memmove` `asset_read_view()`、4 路 + MRU `PageCache`、懒建二级稀疏 `PDictTopIndex`、`lookup_initials_and_child()`、4096 槽 `WordLm` 缓存、2048 槽打包 `pinyin.hpp` 音节与前缀哈希表。
+  - **`pime-pinyin-translate` 1.10.2**：单遍词典载入、`g_pair2_hash` 零排序 O(1) `(syl0, syl1)` 区间索引 + `PosSylMatch` 缓存、束搜索上界剪枝与增量前缀检查点 `g_beam_ckpt`、修复纠错试算误清边缓存、`lookup_initials_and_child` 早停、24 槽前缀候选缓存与上下文 LM 懒加载。
+  - **其余热路径插件**：`pime-english-translate` 1.2.3（预解析数组 + 二分查找）、`pime-clipboard` 2.2.3（移除每条同步 `store.flush()` 阻塞落盘、空闲快路径）、`pime-pinyin-rank` 1.6.2（单遍解析候选、常驻写通 store 缓存与有序跳过归并）、`pime-learn-user-dict` 1.2.2、`pime-candidates-format` 1.7.2、`pime-app-mode` 1.0.4、`pime-emoji-suggest` 1.0.2、`pime-predict-context` 1.3.2、`pime-shape-translate` 1.0.2。
+  - **版本与校验**：同步 bump 32 个插件版本、更新 8 个 Windows 方案包与 11 条链锁；`ctest` 361/361、`conformance` ok、4 组 `pinyin_translate_bench.py --compare` 全部 `outputs_identical=true`，端到端 `pime_win_bench` 提速 **8.4× ~ 18.5×**（51 键长句 `59.87 → 4.97 ms/key`，短词 `31.17 → 3.27 ms/key`，4096 浏览 `436.31 → 23.65 ms/word`，剪贴板 `879.85 → 59.43 ms`）。
+
 ## 拼音纠错能力全链路优化（parse 1.7.0 / translate 1.8.0 / rank 1.5.1 / english-translate 1.2.0）
 
 - **问题根因与修复**：解决 `pime-pinyin-parse` 贪婪切分陷阱与 `common_prefix` 提前决胜导致的音节内纠错失效，补齐跨音节边界邻换、3+ 段尾音节合并纠错（`nihap`→`nihao`、`mingtiam`→`mingtian`）及合法音节串软纠错（`zhonggou`→`zhongguo`、`pengyuo`→`pengyou`、`shuruga`→`shurufa`）；在 `pime-pinyin-translate` 构建 256K 槽位整词精确哈希索引实现 O(1) 软纠错探针、单键多敲半内聚补偿与主次候选保底融合，并输出 `corrected_raw`；在 `pime-pinyin-rank` 增加 `纠错` 角标并将纠错提交学习归口到规范读音；在 `pime-english-translate` 避免非精确英文前缀补全（如 `wishing`、`Saunders`）抢占纠错中文首位。
