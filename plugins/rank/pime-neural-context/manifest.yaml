@@ -1,0 +1,47 @@
+description: 神经上下文选词重排与光标 FIM 预测（支持桌面旗舰档 32.5M Pro V3 / 极速轻量档 5.5M Nano V3 + 每用户动态习惯与 64 维语义 kNN-LM）
+id: pime-neural-context
+version: 1.2.1
+abi: { major: 1, minor: 0 }
+min_core: "1.0.0"
+state_schema: 1
+store_schema: 1
+runtime: lua
+role: rank
+after: pime-english-translate
+platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
+            linux-x64, linux-arm64, android-arm64, android-x64, ios-arm64, ios-x64, harmony-arm64, harmony-x64]
+entry: plugin.lua
+capabilities: [ml.infer, surrounding.read, context.read, store.kv, workspace, time]
+requires:
+  - ml.infer@1
+models:
+  - id: ime-pro-q4
+    path: ime_32m_pro_q4.imebin
+    engine: ime@1
+    format: imebin
+    hash: "sha256:3e6e2f1585c3bdb7b09ffe069a4c01e98e935cc427f6628c269b69a11dfc5bf8"
+  - id: ime-nano-q4
+    path: ime_5m_q4.imebin
+    engine: ime@1
+    format: imebin
+    hash: "sha256:4dfd9bc93be7de006b684a32489da816a532b786db3cfe0c5ffba27c754dc6a9"
+limits:
+  memory_mb: 16
+  instructions: 2000000
+  time_ms: 80
+  state_kb: 16
+  workspace_kb: 64
+  store_mb: 4
+  candidates_max: 64
+  max_frame_bytes: 131072
+budget: { sync_us: 35000, async_ms: 80 }
+settings:
+  - { key: enabled, type: bool, default: true, label: 神经上下文选词重排, description: 结合光标前后语境与个人习惯重排拼音与中英混输候选词, scope: general, order: 44 }
+  - { key: model_id, type: enum, default: ime-pro-q4, values: [ime-pro-q4, ime-nano-q4], value_labels: ["桌面旗舰档 (32.5M Pro V3)", "极速轻量档 (5.5M Nano V3)"], label: 模型档位, description: 桌面旗舰档选词消歧与光标 FIM 精度最高（58/60，gongshi 六路全中）；极速轻量档 3.86 MB 内存与延迟最低（54/60）, scope: general, order: 45 }
+  - { key: enable_fim, type: bool, default: true, label: 光标中间补全（FIM）, description: 光标位于句中时同时利用右侧文本辅助消歧与预测, scope: general, order: 46 }
+  - { key: enable_personalization, type: bool, default: true, label: 动态个人习惯学习, description: 实时学习当前用户的私有词库、常用搭配、中英空格偏好与情景记忆，退格自动撤销, scope: general, order: 47 }
+  - { key: rerank_top_n, type: int, default: 12, min: 4, max: 32, label: 重排候选上限, description: 参与神经重排的前 N 个完整候选词, scope: advanced, order: 48 }
+  - { key: alpha_lm_pct, type: int, default: 100, min: 0, max: 300, label: 神经上下文权重（%）, description: 神经语言模型与个人记忆得分的融合权重, scope: advanced, order: 49 }
+  - { key: alpha_base_pct, type: int, default: 35, min: 0, max: 200, label: 词典基础分权重（%）, description: 上游拼音/英文词典排序分的保留权重, scope: advanced, order: 50 }
+  - { key: length_penalty_pct, type: int, default: 45, min: 0, max: 100, label: 长度归一化系数（%）, description: 多字词与中英子词序列的长度惩罚指数, scope: advanced, order: 51 }
+  - { key: predict_enabled, type: bool, default: false, label: 上屏后神经联想, description: 无编码输入时基于神经上下文与个人记忆展示后续词建议, scope: advanced, order: 52 }

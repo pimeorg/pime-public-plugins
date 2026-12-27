@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.3
+
+- 候选来源顺序在 `pime-shortcuts` 之后、`pime-english-translate` 之前新增 `pime-neural-context`，支持消费神经上下文与光标 FIM 重排后的候选列表；空数组时照旧透传回退。
+
 ## 1.7.2
 
 - 单遍解析候选字段，`reset`/`escape` 提前返回，提交路径单次定位候选。

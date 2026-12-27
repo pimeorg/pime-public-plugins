@@ -114,10 +114,13 @@ endfunction()
 # merged ahead of packaging with tools/luabundle, but the package itself must
 # contain exactly one plugin.lua.
 function(pime_add_lua_plugin target)
+    cmake_parse_arguments(P "" "" "ASSETS;MODELS" ${ARGN})
     pime_add_plugin(${target}
         RUNTIME lua
         MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/manifest.yaml"
         SOURCES plugin.lua
+        ASSETS ${P_ASSETS}
+        MODELS ${P_MODELS}
         PACKAGE_DIR "${CMAKE_BINARY_DIR}/package")
     pime_register_plugin(${target})
 endfunction()

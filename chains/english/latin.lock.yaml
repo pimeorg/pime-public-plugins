@@ -8,16 +8,16 @@ core: 1.0.0
 plugins:
 - id: pime-keymap-default
   version: 1.4.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:f51b3391204de4f8c81ec9990dae5061062894192dd45f2ac9730bc8e54c2c1f
 - id: pime-english-parse
   version: 1.0.3
-  code_hash: sha256:unbuilt
+  code_hash: sha256:1372f42324b15915eb6a94a702421813f76438ddab50bf637ad7a41e705fcb2c
 - id: pime-english-translate
   version: 1.2.3
-  code_hash: sha256:unbuilt
+  code_hash: sha256:2e65bf3cb86c91ebacb615ecdf4c69bac887a3b24604ead470fa2ee217f9770e
 - id: pime-candidates-format
-  version: 1.7.2
-  code_hash: sha256:unbuilt
+  version: 1.7.3
+  code_hash: sha256:120e16e011e28dc627dce09bb9ea79a1cdbefc3537e5be35dde99ef2a34bfda7
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

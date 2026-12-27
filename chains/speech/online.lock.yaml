@@ -8,10 +8,10 @@ core: 1.0.0
 plugins:
 - id: pime-speech-ncnn
   version: 1.1.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:90fe0dc370ee3e7c53c04af611cb6e1d2c09deea1a0f3af15d7de137649c6b4f
 - id: pime-candidates-format
-  version: 1.7.2
-  code_hash: sha256:unbuilt
+  version: 1.7.3
+  code_hash: sha256:120e16e011e28dc627dce09bb9ea79a1cdbefc3537e5be35dde99ef2a34bfda7
 - id: pime-learn-frequency
   version: 1.0.0
   code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

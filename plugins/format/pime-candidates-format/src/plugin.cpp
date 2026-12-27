@@ -49,6 +49,9 @@ bool g_show_comments = true;
 const char* const kCandidateSources[] = {
     "pime-shape-translate",
     "pime-shortcuts",
+    /* Neural context & Cursor FIM reranker: when active it holds the
+     * context-reranked view of the upstream mixed/Chinese candidates. */
+    "pime-neural-context",
     /* Mixed-view plugin: in a pinyin chain it carries the Chinese list plus
      * English suggestions, so it must win over the Chinese sources it merged.
      * In the English chain the Chinese keys are empty and it is the only one. */
@@ -74,6 +77,19 @@ const char* const kRawSources[] = {
 };
 const char* const kRawKeys[] = {"raw", "code", "code", "raw", "raw"};
 constexpr uint32_t kRawSourceCount = 5;
+
+/* Accepts both CBOR text (major 3, WASM plugins) and bytes (major 2, Lua plugins). */
+bool span_str(Span s, const char** out, uint32_t* len) {
+    if (!s.valid() || (s.major() != 3 && s.major() != 2)) return false;
+    const uint8_t* p = s.p;
+    uint8_t major = 0;
+    uint64_t n = 0;
+    if (!read_head(&p, s.e, &major, &n)) return false;
+    if (n > static_cast<uint64_t>(s.e - p)) return false;
+    if (out) *out = reinterpret_cast<const char*>(p);
+    if (len) *len = static_cast<uint32_t>(n);
+    return true;
+}
 
 bool same(const char* text, uint32_t len, const char* expected) {
     return text && len == cstr_len(expected) &&
@@ -144,13 +160,13 @@ void write_items(Writer& w, const Reply& reply) {
             Span v;
             while (mc.next(&k, &klen, &v)) {
                 if (klen == 4 && k[0] == 't' && Frame::equal(k, 4, "text", 4)) {
-                    span_text(v, &text, &text_len);
+                    span_str(v, &text, &text_len);
                 } else if (g_show_comments && klen == 7 && k[0] == 'c' &&
                            Frame::equal(k, 7, "comment", 7)) {
-                    span_text(v, &comment, &comment_len);
+                    span_str(v, &comment, &comment_len);
                 } else if (g_show_comments && klen == 6 && k[0] == 'p' &&
                            Frame::equal(k, 6, "pinyin", 6)) {
-                    span_text(v, &pinyin, &pinyin_len);
+                    span_str(v, &pinyin, &pinyin_len);
                 }
             }
         }
@@ -402,7 +418,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (commit && candidates.valid && index < candidates.count) {
         picked_item = MapView::of(candidates.at(index));
     }
-    if (commit && picked_item.valid && picked_item.text("text", &text, &text_len)) {
+    if (commit && picked_item.valid && span_str(picked_item.get("text"), &text, &text_len)) {
         uint64_t consumed = 0;
         picked_item.uint("consumed", &consumed);
         if (consumed > 0 && has_raw && consumed < raw_len) {

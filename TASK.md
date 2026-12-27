@@ -1,5 +1,17 @@
 # TASK
 
+## 本轮：神经上下文选词重排、光标 FIM 与动态每用户习惯引擎接入（2026-12-27）
+
+环境：Windows 11 / MSVC + Ninja / NDK WASM / MinGW native / `pime-core` + `pime-public-plugin` + `pime-win`。
+需求：将自研超小中英混输上下文预测模型（`IME-5.5M-Nano V2`，3.86 MB `Q4_G32`）与三层动态个人习惯引擎（L1A 词库 + L1B 词级搭配/中英空格习惯 + L2 64 维 INT8 情景语义 kNN-LM + 退格撤销）挂接到 PIME 桌面拼音链并完成真实宿主联调。
+
+> 开工前检查：上一轮「共享 SDK 与热路径插件极限低延迟优化」4 项任务已全部勾选；历史遗留「直配候选按预算排序」（4 项）与「CI 接入」（1 项）保持原状，本轮未改动。
+
+- [x] `pime-core` 两项关键修复：`host_bridge.cpp` 加载 `models[]` 时优先解析 `<package_dir>/models/<path>`（回退 `assets/`）；`generation.cpp` 将 `permission_.declare(...)` 提前到 `instance->init()` 之前，使插件在 `pime.init()` 内可正常调用 `ml.infer` / `store.kv` / `timer`
+- [x] 新增 Lua 插件 `plugins/rank/pime-neural-context` 1.2.1（`after: pime-english-translate`，`PimePlugins.cmake` 扩展 `pime_add_lua_plugin` 支持 `MODELS` 打包）：内置双档模型设置项 `model_id`（桌面默认 **32.5M Pro V3** `ime-pro-q4` 21.88 MB，严格隔离 60 题评测 **58/60 = 96.67%**、`gongshi` 六路 **10/10**、`hard_zh` **29/30**、`cn_en` **10/10**、`fim` **9/10**；极速轻量档同步升级为 **5.5M Nano V3** `ime-nano-q4` 3.86 MB，由 Pro V3 在线蒸馏 + 94.6 万条 WeType 整词同音对比 QAT 精调，严格隔离 60 题评测 **54/60 = 90.00%**），支持冷启动零开销透传、光标前/后语境与光标 FIM 重排、同会话 15 秒滚动上屏语境兜底、纯 TSF（零 Hook）空闲回车 `"\n"` 断行信号清空滚动缓存、有上下文时优先读取 `pime-pinyin-translate` 原始词典基础分（默认 `alpha_base_pct=35`）、自动纳入中英混输候选（如 `bug`）、上屏实时学习、退格即时撤销与 `pime.store` 紧凑二进制个人档案（`IMEP0001`）持久化
+- [x] `pime-candidates-format` 1.7.3：在 `kCandidateSources[]` 中于 `pime-shortcuts` 后、`pime-english-translate` 前接入 `pime-neural-context`，并新增 `span_str()` 兼容 Lua 插件写入 `workspace` 的 CBOR `Bytes` 字符串字段；同步更新 8 个 Windows 方案包版本钉、桌面 `pinyin` 方案链与全部 11 条链锁
+- [x] `pime-win` 原生 `ml.infer` 后端、纯 TSF 光标上下文修复（零 Hook）、候选框置顶 Z-Order 根治与全链路宿主回归：新增 MSVC C11 `/arch:AVX2` 编译目标 `pime_ml_ime.dll`（78 KB，零外部依赖）并增加跨按键前缀 KV-Cache 复用、纯神经概率候选重排 + 停用词二元拦截 + `0.60` 余弦门控 L2 kNN-LM + 基础分尖峰截断（**`Pro V3` 1.33 ms/call**，多用户隔离与 ABI 测试 7/7 全部通过）；修复 `candidate_window.cpp` `ShowAt()` / `ShowClipboard()` 仅调用 `ShowWindow` 而不强制 `SetWindowPos(HWND_TOPMOST)` + 幽灵置顶（`WS_EX_TOPMOST` 在 Z-Order 中沉底被 `Notepad4`/`WindowsTerminal` 遮挡）缺陷；修复 `ipc_client.cpp` `Focus()`/`SetMode()` 传空 `commands` 跳过 `DecodeCommands` 导致 `DecodeInputState` 偏移错位缺陷；修复 `text_service.cpp` 长文档 `ReadFromEdge`、无缓冲宿主 `context_before_` 清空、纯 TSF `OnTestKeyDown` 空闲回车发送 `"\n"` 边界信号与首字母刷新；`pime_win_tests.exe` 7/7 全部通过并经真实桌面 `BitBlt` + Z-Order `Z[0]` 实测候选框置顶可见
+
 ## 本轮：共享 SDK 与热路径插件极限低延迟优化（2026-12-27）
 
 环境：Windows 11 / MSVC + Ninja / MinGW Release / NDK WASM / pime-core + pime-public-plugin + pime-win。

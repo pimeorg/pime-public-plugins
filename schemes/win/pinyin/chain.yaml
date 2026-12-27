@@ -25,7 +25,8 @@ plugins:
   - { id: pime-shape-translate, after: pime-hans-hant, role: translate }
   - { id: pime-english-translate, after: pime-shape-translate, role: translate,
       settings: { max_candidates: 12 } }
-  - { id: pime-emoji-suggest, after: pime-english-translate, role: predict }
+  - { id: pime-neural-context, after: pime-english-translate, role: rank }
+  - { id: pime-emoji-suggest, after: pime-neural-context, role: predict }
   - { id: pime-clip-code, after: pime-emoji-suggest, role: predict }
   - { id: pime-clipboard, after: pime-clip-code, role: predict }
   - { id: pime-candidates-format, after: pime-clipboard, role: format, settings: { page_size: 5 } }

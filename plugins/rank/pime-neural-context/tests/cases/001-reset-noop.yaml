@@ -1,0 +1,4 @@
+name: neural-context-reset-noop
+steps:
+  - event: { type: reset }
+    expect: { handled: false }

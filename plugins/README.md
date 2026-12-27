@@ -6,7 +6,7 @@
 
 | role | 前驱 | id | runtime | version | 说明 |
 |---|---|---|---|---|---|
-| `format` | `pime-clip-code` | `pime-candidates-format` | wasm | 1.7.2 | 候选与组合收尾：展示候选、空格/数字选词、Esc 取消 |
+| `format` | `pime-clip-code` | `pime-candidates-format` | wasm | 1.7.3 | 候选与组合收尾：展示候选、空格/数字选词、Esc 取消 |
 | `learn` | `pime-predict-context` | `pime-app-mode` | wasm | 1.0.4 | 学习：按应用记忆中/英输入模式 |
 | `learn` | `pime-app-mode` | `pime-learn-frequency` | lua | 1.0.0 | 学习：按提交记录词频，写入插件私有 KV |
 | `learn` | `pime-candidates-format` | `pime-learn-user-dict` | wasm | 1.2.2 | 用户学习：追加日志、衰减、近期选择、退格撤销、连续造词、上下文二元组 |
@@ -23,6 +23,7 @@
 | `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.4.2 | 默认键位：把控制键映射为链内动作，文本键放行 |
 | `preprocess` | `pime-keymap-default` | `pime-punctuation-zh` | wasm | 2.3.2 | 中文标点：按光标上下文决定全角/半角，引号样式可配置 |
 | `preprocess` | `pime-keymap-default` | `pime-shuangpin-standard` | wasm | 1.1.4 | 双拼四方案（小鹤/自然码/微软/搜狗）：两键合成音节 |
+| `rank` | `pime-english-translate` | `pime-neural-context` | lua | 1.2.1 | 神经上下文选词重排与光标 FIM 预测（支持桌面旗舰档 32.5M Pro V3 / 极速轻量档 5.5M Nano V3 + 每用户动态习惯与 64 维语义 kNN-LM） |
 | `rank` | `pime-pinyin-translate` | `pime-pinyin-rank` | wasm | 1.6.2 | 拼音候选重排：短词加权后按分数降序 |
 | `rank` | `pime-wubi-translate` | `pime-rank-default` | wasm | 1.0.2 | 通用重排：按分数降序、过滤低分、截断 |
 | `recognize` | — | `pime-asr-funasr` | lua | 1.0.0 | 语音识别：阿里百炼 FunASR 实时流式识别（DashScope WebSocket） |
