@@ -22,7 +22,7 @@ local cfg = {
   enable_fim = true,
   enable_personalization = true,
   predict_enabled = false,
-  beam_width = 4,
+  beam_width = 6,
   max_candidates = 12,
   temperature_pct = 115,
 }
@@ -164,22 +164,9 @@ local function clear_rolling(sid)
 end
 
 local function detect_domain(ctx)
-  if type(ctx) ~= "table" then return "im" end
-  local ft = ctx.field_type
-  if ft == 6 then return "search" end
-  local app = tostring(ctx.app_id or ""):lower()
-  if app:find("code") or app:find("idea") or app:find("terminal") or
-     app:find("wt") or app:find("cursor") or app:find("vim") or
-     app:find("powershell") or app:find("cmd") then
-    return "code"
-  end
-  if app:find("word") or app:find("wps") or app:find("notion") or
-     app:find("obsidian") or app:find("docs") or app:find("notepad") then
-    return "doc"
-  end
-  if app:find("chrome") or app:find("edge") or app:find("firefox") then
-    return "search"
-  end
+  -- Use the best-calibrated universal Chinese + mixed CN-EN prior (`im`) across
+  -- desktop chat, editors, terminals, and browsers so formal-encyclopedia (`doc`)
+  -- or sparse (`search`) domain tokens never skew daily Chinese / mixed-Jianpin input.
   return "im"
 end
 

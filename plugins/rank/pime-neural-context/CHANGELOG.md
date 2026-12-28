@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2
+
+- 彻底修复混合简拼 + 全拼长句退化（如 `wbxihuanwxsrf` 曾因 `bxi→bi`/`sr→er` 误纠错、clean beam 被挤出与单字母简拼 top-4 截断而输出 `为避缓外泄而不`）：
+  - `ime_engine_v4` 新增纯神经链式概率打分的简拼词跨度提案表（`assets/jianpin_phrases.tsv`，323 KB / 22,517 条，零静态词频偏置，仅在非全拼位置触发，全拼 0 延迟开销），`wbxihuanwxsrf → 我不喜欢微信输入法`、`jintianwxsrfzhenhaoyong → 今天微信输入法真好用`、`wobzdsmys → 我不知道什么意思`、`喜欢刷/喜欢吃 + xhs → 小红书/西红柿` 全部首位命中；
+  - 增加零纠错路径保护（Clean-Beam Reservation）、禁止 `b+xi→bi` / 2 辅音 `sr→er` / 2 字母简拼漏键误纠错、过滤 BPE 碎片英文噪声（如 `wxsdz`/`RFID`）与生僻多音字简拼（如 `f→不`）；
+  - 默认 `beam_width` 提升至 `6` 并统一桌面输入域先验为校准最优的 `im`。
+
 ## 2.0.1
 
 - 调整默认 V4 档位为已蒸馏 `ime-v4-mini14m`（9.9 MB，500 题 `88.0%`、28 题纠错 `89.3%`），支持 `usr_ver` 变更实时热同步设置页用户词库（免重启引擎生效）。
