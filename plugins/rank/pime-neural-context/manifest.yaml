@@ -1,13 +1,13 @@
-description: 神经上下文选词重排与光标 FIM 预测（支持桌面旗舰档 32.5M Pro V3 / 极速轻量档 5.5M Nano V3 + 每用户动态习惯与 64 维语义 kNN-LM）
+description: V4 端到端神经整句混拼/中英混输流式解码、拼音英文纠错、模糊音、光标 FIM 与千人千面动态用户词库（支持 MoE-32M / Mini-14M `.imebin v2`，零外部词典依赖）
 id: pime-neural-context
-version: 1.2.1
+version: 2.0.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
-state_schema: 1
-store_schema: 1
+state_schema: 2
+store_schema: 2
 runtime: lua
 role: rank
-after: pime-english-translate
+after: pime-special-candidates
 platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
             linux-x64, linux-arm64, android-arm64, android-x64, ios-arm64, ios-x64, harmony-arm64, harmony-x64]
 entry: plugin.lua
@@ -15,33 +15,38 @@ capabilities: [ml.infer, surrounding.read, context.read, store.kv, workspace, ti
 requires:
   - ml.infer@1
 models:
-  - id: ime-pro-q4
-    path: ime_32m_pro_q4.imebin
+  - id: ime-v4-moe32m
+    path: ime_v4_moe32m_q4.imebin
     engine: ime@1
     format: imebin
-    hash: "sha256:3e6e2f1585c3bdb7b09ffe069a4c01e98e935cc427f6628c269b69a11dfc5bf8"
-  - id: ime-nano-q4
-    path: ime_5m_q4.imebin
+    hash: "sha256:677b2c09bd0c527fb0df750b6898bc1ea648d6b77053003d11689ff352ec1474"
+  - id: ime-v4-mini14m
+    path: ime_v4_mini14m_q4.imebin
     engine: ime@1
     format: imebin
-    hash: "sha256:4dfd9bc93be7de006b684a32489da816a532b786db3cfe0c5ffba27c754dc6a9"
+    hash: "sha256:007aa76d9cce4353e88f1415e484199e4d5eddeb0a67281e9664fcf02b4f23ba"
 limits:
   memory_mb: 16
   instructions: 2000000
   time_ms: 80
   state_kb: 16
   workspace_kb: 64
-  store_mb: 4
+  store_mb: 8
   candidates_max: 64
   max_frame_bytes: 131072
 budget: { sync_us: 35000, async_ms: 80 }
 settings:
-  - { key: enabled, type: bool, default: true, label: 神经上下文选词重排, description: 结合光标前后语境与个人习惯重排拼音与中英混输候选词, scope: general, order: 44 }
-  - { key: model_id, type: enum, default: ime-pro-q4, values: [ime-pro-q4, ime-nano-q4], value_labels: ["桌面旗舰档 (32.5M Pro V3)", "极速轻量档 (5.5M Nano V3)"], label: 模型档位, description: 桌面旗舰档选词消歧与光标 FIM 精度最高（58/60，gongshi 六路全中）；极速轻量档 3.86 MB 内存与延迟最低（54/60）, scope: general, order: 45 }
-  - { key: enable_fim, type: bool, default: true, label: 光标中间补全（FIM）, description: 光标位于句中时同时利用右侧文本辅助消歧与预测, scope: general, order: 46 }
-  - { key: enable_personalization, type: bool, default: true, label: 动态个人习惯学习, description: 实时学习当前用户的私有词库、常用搭配、中英空格偏好与情景记忆，退格自动撤销, scope: general, order: 47 }
-  - { key: rerank_top_n, type: int, default: 12, min: 4, max: 32, label: 重排候选上限, description: 参与神经重排的前 N 个完整候选词, scope: advanced, order: 48 }
-  - { key: alpha_lm_pct, type: int, default: 100, min: 0, max: 300, label: 神经上下文权重（%）, description: 神经语言模型与个人记忆得分的融合权重, scope: advanced, order: 49 }
-  - { key: alpha_base_pct, type: int, default: 35, min: 0, max: 200, label: 词典基础分权重（%）, description: 上游拼音/英文词典排序分的保留权重, scope: advanced, order: 50 }
-  - { key: length_penalty_pct, type: int, default: 45, min: 0, max: 100, label: 长度归一化系数（%）, description: 多字词与中英子词序列的长度惩罚指数, scope: advanced, order: 51 }
-  - { key: predict_enabled, type: bool, default: false, label: 上屏后神经联想, description: 无编码输入时基于神经上下文与个人记忆展示后续词建议, scope: advanced, order: 52 }
+  - { key: enabled, type: bool, default: true, label: V4 神经整句引擎, description: 启用端到端 V4 神经流式解码（整句混拼、实时中英混输、拼音英文纠错、光标 FIM 与千人千面动态词库）, scope: general, order: 30 }
+  - { key: model_id, type: enum, default: ime-v4-mini14m, values: [ime-v4-mini14m, ime-v4-moe32m], value_labels: ["V4 Mini-14M 蒸馏版 (9.9 MB, 88.0% 500题)", "V4 MoE-32M 稀疏专家版 (19.4 MB, 8.2ms)"], label: V4 模型档位, description: V4 Mini-14M (530M+Qwen蒸馏) 综合精度最高且仅 9.9 MB；MoE-32M 逐键最快且长句/高频防回退更强, scope: general, order: 31 }
+  - { key: typo_correction, type: bool, default: true, label: 神经拼音纠错, description: 基于物理 QWERTY 邻键、颠倒、漏键、多键与跨音节颠倒的上下文贝叶斯纠错, scope: general, order: 32 }
+  - { key: en_typo, type: bool, default: true, label: 英文拼写纠错, description: 中英混输时自动纠正英文拼写错位（如 pyhton→Python、deubg→debug、reveiw→review）, scope: general, order: 33 }
+  - { key: fuzzy_zh_z, type: bool, default: false, label: 模糊音 zh/ch/sh ↔ z/c/s, description: 平翘舌音模糊匹配（默认关闭，开启后由神经上下文消歧）, scope: general, order: 34 }
+  - { key: fuzzy_n_l, type: bool, default: false, label: 模糊音 n ↔ l, description: 鼻音/边音模糊匹配, scope: general, order: 35 }
+  - { key: fuzzy_f_h, type: bool, default: false, label: 模糊音 f ↔ h, description: f/h 声母模糊匹配, scope: general, order: 36 }
+  - { key: fuzzy_ng_n, type: bool, default: false, label: 模糊音 an/en/in ↔ ang/eng/ing, description: 前后鼻音模糊匹配, scope: general, order: 37 }
+  - { key: enable_fim, type: bool, default: true, label: 光标中间补全（FIM）, description: 光标位于句中任意位置时同时利用右侧文本消歧与补全, scope: general, order: 38 }
+  - { key: enable_personalization, type: bool, default: true, label: 动态用户词库与个人习惯, description: 实时学习当前用户的私有词库、人名/专名、OOV 英文与上下文习惯，退格即时撤销, scope: general, order: 39 }
+  - { key: predict_enabled, type: bool, default: false, label: 光标处无拼音联想, description: 无编码输入时基于光标前后语境预测后续字词, scope: advanced, order: 40 }
+  - { key: beam_width, type: int, default: 4, min: 2, max: 10, label: 束搜索宽度, description: 增大宽度可提升极端歧义与冷门模糊音召回，略增逐键耗时, scope: advanced, order: 41 }
+  - { key: max_candidates, type: int, default: 12, min: 5, max: 24, label: 候选数量上限, description: 单次解码输出的最高概率候选词数量, scope: advanced, order: 42 }
+  - { key: temperature_pct, type: int, default: 115, min: 50, max: 250, label: 概率校准温度（%）, description: 首位词概率校准温度（115 = 1.15，默认匹配 V4 校准最优值）, scope: advanced, order: 43 }
