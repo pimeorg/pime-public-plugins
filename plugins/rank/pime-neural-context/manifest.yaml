@@ -1,6 +1,6 @@
 description: V4 端到端神经整句混拼/中英混输流式解码 + PDI1 百万词库融合、分层逐词选择、拼音英文纠错、模糊音、光标 FIM 与千人千面动态用户词库
 id: pime-neural-context
-version: 2.1.2
+version: 2.1.3
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 2

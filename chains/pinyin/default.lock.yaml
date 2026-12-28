@@ -10,7 +10,7 @@ plugins:
   version: 1.4.2
   code_hash: sha256:unbuilt
 - id: pime-pinyin-parse
-  version: 1.8.3
+  version: 1.8.5
   code_hash: sha256:unbuilt
 - id: pime-shape-parse
   version: 1.0.2

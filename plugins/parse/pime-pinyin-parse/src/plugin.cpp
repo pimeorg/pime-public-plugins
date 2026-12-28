@@ -988,10 +988,10 @@ bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
         /* An apostrophe separates syllables inside an active pinyin buffer
          * ("xi'an"); a leading "'" when idle is a quotation mark, not pinyin. */
         const bool letter = (lc >= 'a' && lc <= 'z') || (*len > 0 && c == '\'');
-        /* v-mode: after a leading `v` the composition is a number or an
-         * arithmetic expression, so digits and operators belong to it. The
-         * special-candidate translator consumes the buffer verbatim. */
+        /* v-mode: after a leading `v` (not an English v-word like "vip"/"vue")
+         * the composition is a number or arithmetic expression. */
         const bool v_body = *len > 0 && lower_ascii(buffer[0]) == 'v' &&
+                            (*len == 1 || !ascii_alpha(buffer[1])) &&
                             ((lc >= '0' && lc <= '9') ||
                              (c == '+' || c == '-' || c == '*' || c == '/' ||
                               c == '(' || c == ')' || c == '%' || c == '^' ||
@@ -1332,12 +1332,17 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->rlen[i]);
     }
 
+    const uint32_t eff_cursor = has_sp_pending ? eff_len : cursor;
     w.key("workspace");
-    w.map(10 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0));
+    w.map(12 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0));
     w.key("raw");
     w.text(eff_buf, eff_len);
     w.key("input");
     w.text(eff_orig, eff_orig_len);
+    w.key("cursor");
+    w.u64(eff_cursor);
+    w.key("segment_preedit");
+    w.boolean(g_segment_preedit);
     w.key("corrected");
     if (correction && correction->valid)
         w.text(correction->text, correction->len);
@@ -1425,20 +1430,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         const bool is_shape_like =
             !sp_active && eff_len >= 2 &&
             (eff_buf[0] == 'u' || eff_buf[0] == '`');
-        bool has_real_syl = false;
-        for (uint32_t i = 0; i < segment_count; ++i) {
-            if (segments[i].type == 0 &&
-                ((segments[i].end - segments[i].start) >= 2 ||
-                 segment_count >= 2)) {
-                has_real_syl = true;
-                break;
-            }
-        }
         const bool use_spaced =
             g_segment_preedit && plain && !has_upper && !is_shape_like &&
-            (has_real_syl || (lock_bytes > 0 && eff_len > 0));
+            (segment_count >= 2 || (lock_bytes > 0 && eff_len > 0));
 
-        const uint32_t eff_cursor = has_sp_pending ? eff_len : cursor;
         uint32_t disp_cursor = lock_bytes + eff_cursor;
         Segment disp_segs[kMaxSegments];
 
@@ -1456,10 +1451,6 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                 disp_cursor = comp_len;
                 cursor_mapped = true;
             }
-            if (lock_bytes > 0 && eff_len > 0 && comp_len < sizeof(comp)) {
-                comp[comp_len++] = ' ';
-                if (eff_cursor == 0) disp_cursor = comp_len;
-            }
             uint32_t raw_pos = 0;
             for (uint32_t i = 0; i < segment_count; ++i) {
                 /* Copy any explicit apostrophe separators before segments[i]. */
@@ -1473,12 +1464,18 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     comp[comp_len++] = eff_buf[raw_pos++];
                 }
                 if (i > 0 && !had_apostrophe && comp_len < sizeof(comp)) {
-                    const bool both_bare_initials =
+                    /* Keep zh/ch/sh digraph initials intact instead of z'h / c'h / s'h */
+                    const bool is_digraph_pair =
                         segments[i - 1].type == 2 && segments[i].type == 2 &&
                         (segments[i - 1].end - segments[i - 1].start) == 1 &&
-                        (segments[i].end - segments[i].start) == 1;
-                    if (!both_bare_initials) {
-                        comp[comp_len++] = ' ';
+                        (segments[i].end - segments[i].start) == 1 &&
+                        segments[i - 1].end == segments[i].start &&
+                        lower_buf[segments[i].start] == 'h' &&
+                        (lower_buf[segments[i - 1].start] == 'z' ||
+                         lower_buf[segments[i - 1].start] == 'c' ||
+                         lower_buf[segments[i - 1].start] == 's');
+                    if (!is_digraph_pair) {
+                        comp[comp_len++] = '\'';
                     }
                 }
                 disp_segs[i].start = comp_len;
@@ -1734,7 +1731,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             sp_half_py_len = 0;
             handled = true;
         } else if (text_is(action, action_len, "space") ||
-                   text_is(action, action_len, "enter")) {
+                   text_is(action, action_len, "enter") ||
+                   (text_is(action, action_len, "digit") && !is_v_calc_buf &&
+                    (len > 0 || lp.count > 0))) {
             append_sp_syllable();
             commit_phase = true;
         } else if (shuangpin_consumed) {

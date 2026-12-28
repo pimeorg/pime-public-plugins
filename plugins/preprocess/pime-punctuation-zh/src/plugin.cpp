@@ -64,13 +64,13 @@ char ascii_lower_ch(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
-/* Ignores visual syllable-separator spaces in composition text. */
+/* Ignores visual syllable separators (' ' or '\'') in composition text. */
 bool text_iequal(const char* text, uint32_t len, const char* expected) {
     if (!text) return false;
     const uint32_t exp_len = cstr_len(expected);
     uint32_t j = 0;
     for (uint32_t i = 0; i < len; ++i) {
-        if (text[i] == ' ') continue;
+        if (text[i] == ' ' || text[i] == '\'') continue;
         if (j >= exp_len || ascii_lower_ch(text[i]) != expected[j])
             return false;
         ++j;
@@ -82,7 +82,7 @@ bool is_v_calc_composition(const char* comp, uint32_t comp_len) {
     if (!comp || comp_len == 0) return false;
     if (comp[0] != 'v' && comp[0] != 'V') return false;
     for (uint32_t i = 1; i < comp_len; ++i) {
-        if (comp[i] == ' ') continue;
+        if (comp[i] == ' ' || comp[i] == '\'') continue;
         return !ascii_alpha(comp[i]);
     }
     return true; /* bare "v" or "V" allows starting v-expression (e.g. "v-5", "v.5", "v(2)") */

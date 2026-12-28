@@ -65,6 +65,7 @@ local cache_after = ""
 local cache_dom = "im"
 local cache_opts = 0
 local cache_ranked = nil
+local cache_preedit = ""
 local idle_preds = nil
 
 local function empty()
@@ -239,7 +240,24 @@ local function clear_cache()
   cache_before = ""
   cache_after = ""
   cache_ranked = nil
+  cache_preedit = ""
   page_idx = 0
+end
+
+local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
+  if type(raw_s) ~= "string" or type(seg_s) ~= "string" then return 0 end
+  if raw_cur <= 0 then return 0 end
+  if raw_cur >= #raw_s then return #seg_s end
+  local ri, si = 1, 1
+  while ri <= raw_cur and si <= #seg_s do
+    if seg_s:byte(si) == raw_s:byte(ri) then
+      ri = ri + 1
+      si = si + 1
+    else
+      si = si + 1
+    end
+  end
+  return si - 1
 end
 
 local function flush_profile()
@@ -515,7 +533,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
         end
       end
     end
-    return list
+    return list, input_raw
   end
 
   -- 2. Lowercase prefix + internal uppercase tail (e.g. "iPhone", "woyongiPhone", "chatGPT", "macOS", "fanganA")
@@ -525,7 +543,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     if low_pref == "i" or low_pref == "e" then
       return {
         { text = input_raw, consumed = full_len, score = 10000, comment = "", is_english = true },
-      }
+      }, input_raw
     end
 
     -- 2b. Chinese prefix + iPhone/iPad/iOS ("woyongiPhone" -> "woyong" + "iPhone" -> "我用iPhone"!)
@@ -601,7 +619,15 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
       seen[input_raw] = true
       list[#list + 1] = { text = input_raw, consumed = full_len, score = 1, comment = "", is_english = true }
     end
-    return list
+    local pre2 = input_raw
+    if not camel_word and type(res) == "table" and type(res.preedit) == "string" and #res.preedit > 0 then
+      if res.preedit:sub(-1) == "'" then
+        pre2 = res.preedit .. tail_suf
+      else
+        pre2 = res.preedit .. "'" .. tail_suf
+      end
+    end
+    return list, pre2
   end
 
   -- 3. Standard V4 end-to-end streaming decode (whole sentence, PDI1 lexicon, mixed EN, partial words, homophones)
@@ -619,24 +645,33 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
   })
   local list = {}
   local seen = {}
-  if type(res) == "table" and type(res.items) == "table" then
-    for i = 1, #res.items do
-      local it = res.items[i]
-      if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not seen[it.text] then
-        seen[it.text] = true
-        local cons = normalize_consumed(it.consumed, full_len, shuangpin_base)
-        list[#list + 1] = {
-          text = it.text,
-          consumed = cons,
-          score = math.floor((tonumber(it.prob) or 0) * 10000),
-          comment = it.is_typo and "纠错" or "",
-          is_typo = it.is_typo == true,
-          is_english = it.is_english == true,
-        }
+  local best_preedit = input_raw
+  if type(res) == "table" then
+    if type(res.preedit) == "string" and #res.preedit > 0 then
+      best_preedit = res.preedit
+    end
+    if type(res.items) == "table" then
+      for i = 1, #res.items do
+        local it = res.items[i]
+        if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not seen[it.text] then
+          seen[it.text] = true
+          local cons = normalize_consumed(it.consumed, full_len, shuangpin_base)
+          list[#list + 1] = {
+            text = it.text,
+            consumed = cons,
+            score = math.floor((tonumber(it.prob) or 0) * 10000),
+            comment = it.is_typo and "纠错" or "",
+            is_typo = it.is_typo == true,
+            is_english = it.is_english == true,
+          }
+        end
       end
     end
   end
-  return list
+  if #list == 0 then
+    best_preedit = input_raw
+  end
+  return list, best_preedit
 end
 
 function pime.init(config)
@@ -852,18 +887,26 @@ function pime.process(input)
     local eff_before = (#locked > 0) and (before .. locked) or before
     local opts = compute_opt_flags()
     local ranked = nil
+    local seg_preedit = nil
     if cache_ranked and cache_raw == input_raw and cache_before == eff_before and
        cache_after == after and cache_dom == dom and cache_opts == opts and
        ev_type ~= "partial_select" and
        (commit_slot ~= nil or is_paging or ev_type == "key") then
       ranked = cache_ranked
+      seg_preedit = cache_preedit
     end
 
     if not ranked and #input_raw > 0 then
-      local base_list = decode_v4_candidates(input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil)
+      local base_list, v4_pre = decode_v4_candidates(input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil)
       local special_items = ws["plugin/pime-special-candidates/candidates"]
       local shortcut_items = ws["plugin/pime-shortcuts/candidates"]
       ranked = merge_auxiliary_candidates(base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items)
+      seg_preedit = v4_pre or input_raw
+      -- Keep u-mode radical decomposition codes ("umumu" -> 林(拆字)) compact without "'"
+      if shape_mode == "u" and ranked and ranked[1] and
+         (ranked[1].comment == "拆字" or ranked[1].comment == "笔画") then
+        seg_preedit = input_raw
+      end
       if not is_paging and commit_slot == nil then
         page_idx = 0
       end
@@ -874,6 +917,7 @@ function pime.process(input)
         cache_dom = dom
         cache_opts = opts
         cache_ranked = ranked
+        cache_preedit = seg_preedit
       else
         clear_cache()
       end
@@ -881,6 +925,21 @@ function pime.process(input)
 
     if ranked and #ranked > 0 then
       out.workspace = { candidates = ranked }
+    end
+    local want_seg_preedit = (ws["plugin/pime-pinyin-parse/segment_preedit"] == true)
+    if want_seg_preedit and commit_slot == nil and #input_raw > 0 and
+       not (ev_type == "key" and (action == "enter" or action == "escape")) and
+       type(seg_preedit) == "string" and #seg_preedit > 0 then
+      local cur_val = ws["plugin/pime-pinyin-parse/cursor"]
+      local raw_cur = (cur_val ~= nil) and tonumber((cur_val)) or #input_raw
+      local disp_cur = #locked + map_raw_cursor_to_preedit(input_raw, seg_preedit, raw_cur)
+      out.commands = {
+        {
+          type = "set_composition",
+          text = locked .. seg_preedit,
+          cursor = disp_cur,
+        },
+      }
     end
     -- Observe ONLY full final commits (never partial-selection locks, which pime-core replays as `partial_select`!)
     if commit_slot ~= nil and ranked and ranked[commit_slot] then
