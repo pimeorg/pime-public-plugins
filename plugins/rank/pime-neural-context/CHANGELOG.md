@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+- **接入旗舰生产模型 `IME-Mid-36M`（`ime-v4-mid36m`，23.72 MB `Q4_G32`，设为桌面默认档位）**：
+  - 经 3.0B 真实中文/中英/代码/FIM 语料预训练 + `Qwen3-4B-Base` 250k 软标签候选级蒸馏；严格零泄漏 500 题评测 **FP/BF16 Top-1 = 92.60%（Top-3 = 99.20%）**、**Q4_G32 Top-1 = 91.60%（Top-3 = 99.40%，ECE* = 0.0239）**，较 `Mini-14M`（88.0%）净提升 **+3.6%**；
+  - 保留原有 `ime-v4-mini14m`（9.9 MB 轻量极速）与 `ime-v4-moe32m`（19.4 MB 稀疏专家）三档随时可切换；同步放宽 Lua 单步时间预算至 `250 ms` 适配 36M 长句融合 PDI1 1.61M 词库解码。
+
 ## 2.0.3
 
 - **全量中英混输升级**：内置 17,295 词精选英文词库 `assets/en_words.tsv`（214 KB，自动排除与汉语拼音冲突的小写短词）并由 `pime_ml_ime` 自动加载；禁止拼音纠错误改精选英文词或通过双打删除吞掉英文首字母，`zhongwenheenglish → 中文和English`、`kanyixiaapi → 看一下API`、`dakaiterminal → 打开Terminal`、`shiyongchatgpt → 使用ChatGPT`、`xieyigefeature → 写一个feature` 全部首位命中。

@@ -1,6 +1,6 @@
 description: V4 端到端神经整句混拼/中英混输流式解码 + PDI1 百万词库融合、分层逐词选择、拼音英文纠错、模糊音、光标 FIM 与千人千面动态用户词库
 id: pime-neural-context
-version: 2.1.3
+version: 2.2.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 2
@@ -18,6 +18,11 @@ assets:
   - jianpin_phrases.tsv
   - en_words.tsv
 models:
+  - id: ime-v4-mid36m
+    path: ime_v4_mid36m_q4.imebin
+    engine: ime@1
+    format: imebin
+    hash: "sha256:430bf6f719462e735c8e0052907d227ff0869ca9783a06f280f9742ff05a2f6a"
   - id: ime-v4-moe32m
     path: ime_v4_moe32m_q4.imebin
     engine: ime@1
@@ -31,16 +36,16 @@ models:
 limits:
   memory_mb: 16
   instructions: 2000000
-  time_ms: 80
+  time_ms: 250
   state_kb: 16
   workspace_kb: 128
   store_mb: 8
   candidates_max: 200
   max_frame_bytes: 131072
-budget: { sync_us: 35000, async_ms: 80 }
+budget: { sync_us: 60000, async_ms: 250 }
 settings:
   - { key: enabled, type: bool, default: true, label: V4 神经整句引擎, description: 启用端到端 V4 神经流式解码（整句混拼、百万词库融合、实时中英混输、分层逐词选字、纠错与光标 FIM）, scope: general, order: 30 }
-  - { key: model_id, type: enum, default: ime-v4-mini14m, values: [ime-v4-mini14m, ime-v4-moe32m], value_labels: ["V4 Mini-14M 蒸馏版 (9.9 MB, 88.0% 500题)", "V4 MoE-32M 稀疏专家版 (19.4 MB, 8.2ms)"], label: V4 模型档位, description: V4 Mini-14M (530M+Qwen蒸馏) 综合精度最高且仅 9.9 MB；MoE-32M 逐键最快且长句/高频防回退更强, scope: general, order: 31 }
+  - { key: model_id, type: enum, default: ime-v4-mid36m, values: [ime-v4-mid36m, ime-v4-mini14m, ime-v4-moe32m], value_labels: ["V4 Mid-36M 旗舰蒸馏版 (23.7 MB, 91.6% 500题)", "V4 Mini-14M 轻量蒸馏版 (9.9 MB, 88.0% 500题)", "V4 MoE-32M 极速稀疏版 (19.4 MB, 8.2ms)"], label: V4 模型档位, description: Mid-36M (3.0B+Qwen3-4B 250k蒸馏) 综合与上下文消歧精度最高 (500题 91.6% / Top-3 99.4%)；Mini-14M 轻量极速；MoE-32M 稀疏专家逐键最快, scope: general, order: 31 }
   - { key: typo_correction, type: bool, default: true, label: 神经拼音纠错, description: 基于物理 QWERTY 邻键、颠倒、漏键、多键与跨音节颠倒的上下文贝叶斯纠错, scope: general, order: 32 }
   - { key: en_typo, type: bool, default: true, label: 英文拼写纠错, description: 中英混输时自动纠正英文拼写错位（如 pyhton→Python、deubg→debug、reveiw→review）, scope: general, order: 33 }
   - { key: fuzzy_zh_z, type: bool, default: false, label: 模糊音 zh/ch/sh ↔ z/c/s, description: 平翘舌音模糊匹配（默认关闭，开启后由神经上下文消歧）, scope: general, order: 34 }

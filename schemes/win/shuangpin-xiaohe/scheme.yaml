@@ -14,7 +14,7 @@ plugins:
   - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }
   - { id: pime-shape-translate, version: 1.0.3 }
-  - { id: pime-neural-context, version: 2.1.3 }
+  - { id: pime-neural-context, version: 2.2.0 }
   - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }

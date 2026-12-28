@@ -1,4 +1,4 @@
--- pime-neural-context 2.1.1: V4 End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.2.0: V4 End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes)
@@ -13,7 +13,7 @@
 
 local cfg = {
   enabled = true,
-  model_id = "ime-v4-mini14m",
+  model_id = "ime-v4-mid36m",
   typo_correction = true,
   en_typo = true,
   fuzzy_zh_z = false,
