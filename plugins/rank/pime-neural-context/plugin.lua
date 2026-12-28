@@ -21,7 +21,7 @@ local cfg = {
   fuzzy_ng_n = false,
   enable_fim = true,
   enable_personalization = true,
-  predict_enabled = false,
+  predict_enabled = true,
   beam_width = 6,
   max_candidates = 12,
   temperature_pct = 115,
@@ -49,6 +49,7 @@ local cache_after = ""
 local cache_dom = "im"
 local cache_opts = 0
 local cache_ranked = nil
+local idle_preds = nil
 
 local function empty()
   return { state = {}, handled = false, commands = {} }
@@ -117,6 +118,31 @@ local function trim_current_sentence(s)
   if last_end and (#s - last_end) >= 3 then
     local tail = s:sub(last_end + 1):gsub("^%s+", "")
     if #tail >= 3 then s = tail end
+  end
+  return s
+end
+
+local function trim_after_sentence(s)
+  if type(s) ~= "string" or #s == 0 then return "" end
+  local cut = nil
+  local nl = s:find("[\r\n]")
+  if nl then cut = nl - 1 end
+  for _, sep in ipairs({ "。", "！", "？" }) do
+    local f = s:find(sep, 1, true)
+    if f and (not cut or (f - 1) < cut) then cut = f - 1 end
+  end
+  if cut ~= nil then
+    if cut <= 0 then return "" end
+    s = s:sub(1, cut)
+  end
+  if #s > 96 then
+    local i = 96
+    while i > 1 do
+      local b = s:byte(i + 1)
+      if not b or b < 0x80 or b >= 0xC0 then break end
+      i = i - 1
+    end
+    s = s:sub(1, i)
   end
   return s
 end
@@ -431,10 +457,12 @@ function pime.process(input)
   if ev_type == "focus" then
     clear_cache()
     clear_rolling(sid)
+    idle_preds = nil
     return out
   end
   if ev_type == "reset" then
     clear_cache()
+    idle_preds = nil
     return out
   end
 
@@ -474,6 +502,9 @@ function pime.process(input)
   if #before > 0 then
     before = trim_current_sentence(before)
   end
+  if #after > 0 then
+    after = trim_after_sentence(after)
+  end
 
   local action = pime.workspace.get("plugin/pime-keymap-default/action") or ""
   local raw = pime.workspace.get("plugin/pime-pinyin-parse/raw") or ""
@@ -481,12 +512,26 @@ function pime.process(input)
   local input_raw = (#orig_input > 0) and orig_input or raw
   local locked = pime.workspace.get("plugin/pime-pinyin-parse/locked") or ""
 
-  -- 1. Escape cancels composition
+  -- 1. Escape cancels composition or hides idle prediction strip
   if ev_type == "key" and action == "escape" then
     clear_cache()
+    idle_preds = nil
     if #input_raw == 0 and #locked == 0 then
       clear_rolling(sid)
+      out.commands = { { type = "hide_candidates" } }
     end
+    return out
+  end
+
+  -- 1b. Clicking an idle cursor-prediction candidate commits it via pime-candidates-format
+  if ev_type == "candidate" and #input_raw == 0 and #locked == 0 and idle_preds and #idle_preds > 0 then
+    pime.workspace.set("candidates", idle_preds)
+    local idx = (type(ev.index) == "number") and (ev.index + 1) or nil
+    if idx and idle_preds[idx] and type(idle_preds[idx].text) == "string" and #idle_preds[idx].text > 0 then
+      local base = (#before > 0) and before or ""
+      set_rolling(sid, base .. idle_preds[idx].text, now)
+    end
+    idle_preds = nil
     return out
   end
 
@@ -563,6 +608,7 @@ function pime.process(input)
 
   -- 5. Active Composition: V4 Standalone End-to-End Streaming Decoder
   if is_v4_backend and (#input_raw > 0 or #locked > 0) then
+    idle_preds = nil
     if cfg.enable_personalization and pime.store then
       local cur_ver = pime.store.get("usr_ver") or ""
       if cur_ver ~= last_usr_ver then
@@ -629,9 +675,12 @@ function pime.process(input)
     return out
   end
 
-  -- 6. Idle / surrounding update -> optional arbitrary-position Cursor FIM / next-word prediction
-  if cfg.predict_enabled and #input_raw == 0 and #locked == 0 and (#before > 0 or #after > 0) and
-     (ev_type == "surrounding" or ev_type == "key") then
+  -- 6. Idle surrounding update -> arbitrary-position Cursor FIM / next-word association
+  if cfg.predict_enabled and #input_raw == 0 and #locked == 0 and ev_type == "surrounding" then
+    if #before == 0 and #after == 0 then
+      idle_preds = nil
+      return out
+    end
     local res = pime.ml.run(session_id, {
       op = "predict",
       before = before,
@@ -643,15 +692,33 @@ function pime.process(input)
     })
     if type(res) == "table" and type(res.items) == "table" and #res.items > 0 then
       local items = {}
+      local cmd_items = {}
+      local tag = (res.mode == "fim") and "光标补全" or "联想"
       for i = 1, #res.items do
-        items[i] = {
-          text = res.items[i].text or "",
-          comment = res.items[i].source or "neural",
-          score = math.floor((tonumber(res.items[i].score) or 0) * 10000),
-        }
+        local txt = res.items[i].text or ""
+        if #txt > 0 then
+          items[#items + 1] = {
+            text = txt,
+            comment = tag,
+            score = math.floor((tonumber(res.items[i].score) or 0) * 10000),
+          }
+          cmd_items[#cmd_items + 1] = {
+            text = txt,
+            comment = tag,
+            label = "",
+          }
+        end
       end
-      pime.workspace.set("candidates", items)
-      pime.workspace.set("ghost", res.ghost or "")
+      if #items > 0 then
+        idle_preds = items
+        pime.workspace.set("candidates", items)
+        pime.workspace.set("ghost", res.ghost or "")
+        out.commands = { { type = "show_candidates", items = cmd_items } }
+      else
+        idle_preds = nil
+      end
+    else
+      idle_preds = nil
     end
   end
 

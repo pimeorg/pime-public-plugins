@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.3
+
+- **全量中英混输升级**：内置 17,295 词精选英文词库 `assets/en_words.tsv`（214 KB，自动排除与汉语拼音冲突的小写短词）并由 `pime_ml_ime` 自动加载；禁止拼音纠错误改精选英文词或通过双打删除吞掉英文首字母，`zhongwenheenglish → 中文和English`、`kanyixiaapi → 看一下API`、`dakaiterminal → 打开Terminal`、`shiyongchatgpt → 使用ChatGPT`、`xieyigefeature → 写一个feature` 全部首位命中。
+- **纠错与模糊音完善**：修复 Prefix-Tree 在连续长句输入时触及 512 节点上限导致返回空的缺陷（扩容至 2048 节点 + 提前重置）；扩充跨音节颠倒搜索束宽（`shurfua → 输入法`）与音节邻接 2 字母漏元音纠错（`weixn → 微信`、`ynwei → 因为`）；调优 4 组模糊音发射权重至 `-0.20`。
+- **光标任意位置上下文补全 & 联想正式生效**：新增 `output.emit` 权限并默认开启 `predict_enabled`；`ime_v4_predict_next` 升级为 2–4 字贪心词级续写（如 `双方达成|` → `协议 / 共识 / 战略合作`，`这个|安排在明天` → `时间 / 期间`），在光标移动/上屏后直接弹出浮窗联想（点击上屏，不抢占正常空格/回车）；同步裁剪右侧上下文 `after` 至当前句并配合宿主自动迁移旧版 `custom.cbor`，使设置页修改模糊音/纠错/模型档位立即生效。
+
 ## 2.0.2
 
 - 彻底修复混合简拼 + 全拼长句退化（如 `wbxihuanwxsrf` 曾因 `bxi→bi`/`sr→er` 误纠错、clean beam 被挤出与单字母简拼 top-4 截断而输出 `为避缓外泄而不`）：
