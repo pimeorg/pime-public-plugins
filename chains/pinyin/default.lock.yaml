@@ -8,58 +8,58 @@ core: 1.0.0
 plugins:
 - id: pime-keymap-default
   version: 1.4.2
-  code_hash: sha256:f51b3391204de4f8c81ec9990dae5061062894192dd45f2ac9730bc8e54c2c1f
+  code_hash: sha256:unbuilt
 - id: pime-pinyin-parse
-  version: 1.8.2
-  code_hash: sha256:189183f9fee386746dfc4ae53b1426c6d8d11f5c98882ba5ab04db2ee28b4911
+  version: 1.8.3
+  code_hash: sha256:unbuilt
 - id: pime-shape-parse
   version: 1.0.2
-  code_hash: sha256:0e479a8b9430663771ae50e822c541e1a62cd467e2d39906b9237fe7e140427e
+  code_hash: sha256:unbuilt
 - id: pime-pinyin-translate
   version: 1.10.2
-  code_hash: sha256:9154c0ec44d41022fc2261dfb6785e54d14e741be542cfad59b40285dfd3ebd1
+  code_hash: sha256:unbuilt
 - id: pime-pinyin-rank
   version: 1.6.2
-  code_hash: sha256:abb48f096ec180a528555cd27298c0fa185c32780ba59dcb9654ad26bcc0821f
+  code_hash: sha256:unbuilt
 - id: pime-special-candidates
-  version: 1.0.2
-  code_hash: sha256:2dd0ea1ce18cd17e4ab46ac02ce8724e4dd4e29cc32fb6ab7c6c37bb64aadd34
+  version: 1.0.3
+  code_hash: sha256:unbuilt
 - id: pime-shortcuts
   version: 1.0.3
-  code_hash: sha256:99fa6d5d261736e8b7c1e24652d0843696d91909e8ab95da2f985e31d2e77e6f
+  code_hash: sha256:unbuilt
 - id: pime-hans-hant
-  version: 1.0.3
-  code_hash: sha256:5c4ca3007930fcf44a74d41180d9ea97d5c2bf698160c300ff76a232eae9ffb3
+  version: 1.0.4
+  code_hash: sha256:unbuilt
 - id: pime-shape-translate
-  version: 1.0.2
-  code_hash: sha256:284044e9f0c390c8bf8ddb0f71700983aa51773348138c9001d75eed7f9f7963
+  version: 1.0.3
+  code_hash: sha256:unbuilt
 - id: pime-emoji-suggest
   version: 1.0.2
-  code_hash: sha256:b5ff225daea452035b128a601bb333217c44369a33605795d0784a555b20637e
+  code_hash: sha256:unbuilt
 - id: pime-clip-code
   version: 1.0.2
-  code_hash: sha256:345419711bd8b60ee54a84b06619ecdd8b0b4234b4fc99cab5018649fa4507e8
+  code_hash: sha256:unbuilt
 - id: pime-candidates-format
-  version: 1.7.3
-  code_hash: sha256:120e16e011e28dc627dce09bb9ea79a1cdbefc3537e5be35dde99ef2a34bfda7
+  version: 1.7.4
+  code_hash: sha256:unbuilt
 - id: pime-learn-user-dict
   version: 1.2.2
-  code_hash: sha256:dcd29f1bace34e66be1da2288565b445594a7ec707cee58f8b6d61a59dcae031
+  code_hash: sha256:unbuilt
 - id: pime-predict-context
   version: 1.3.2
-  code_hash: sha256:1bf8f2859b0940e1cfbab8604b09ac5e9deedc1f1473a6104d1e4e2ae14695f2
+  code_hash: sha256:unbuilt
 - id: pime-app-mode
   version: 1.0.4
-  code_hash: sha256:621a61cf466769bdaf975d3f991141a624269aadb2af393ad2a74f67dbd1ddce
+  code_hash: sha256:unbuilt
 - id: pime-learn-frequency
   version: 1.0.0
-  code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01
+  code_hash: sha256:unbuilt
 - id: pime-user-dict
   version: 1.0.0
-  code_hash: sha256:6fb55442bbafa3c638647a0b18fc80b35d1870927a9bde8edfab5bc296e2313c
+  code_hash: sha256:unbuilt
 - id: pime-dict-packs
   version: 1.0.2
-  code_hash: sha256:0a7a8737e989967c9bc6ba2c0ded98f7b8e441666505e3ded2d03ee1fa965d62
+  code_hash: sha256:unbuilt
 - id: pime-personal-merge
   version: 1.0.2
-  code_hash: sha256:0708d706d6475509580da2c60de42ec2eb3cfc10be24406a1ad1f6d82ce51a14
+  code_hash: sha256:unbuilt

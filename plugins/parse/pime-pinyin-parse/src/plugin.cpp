@@ -1253,30 +1253,58 @@ void load_locked(const Frame& frame, LockedPrefix* lp) {
     lp->count = static_cast<uint32_t>(ta.count);
 }
 
+bool g_segment_preedit = false;
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, uint32_t cursor,
                     const char* original, uint32_t original_len,
                     const Correction* correction, bool handled,
-                    bool commit_phase, const LockedPrefix* lp = nullptr) {
+                    bool commit_phase, const LockedPrefix* lp = nullptr,
+                    const char* sp_half_py = nullptr,
+                    uint32_t sp_half_py_len = 0,
+                    bool sp_active = false) {
+    const bool has_sp_pending =
+        !commit_phase && sp_half_py && sp_half_py_len > 0 &&
+        (len + sp_half_py_len <= kMaxBuffer);
+    char eff_buf[kMaxBuffer];
+    uint32_t eff_len = 0;
+    for (uint32_t i = 0; i < len && eff_len < kMaxBuffer; ++i)
+        eff_buf[eff_len++] = buffer[i];
+    if (has_sp_pending) {
+        for (uint32_t i = 0; i < sp_half_py_len && eff_len < kMaxBuffer; ++i)
+            eff_buf[eff_len++] = sp_half_py[i];
+    }
+
+    char eff_orig[kMaxBuffer];
+    uint32_t eff_orig_len = 0;
+    for (uint32_t i = 0; i < original_len && eff_orig_len < kMaxBuffer; ++i)
+        eff_orig[eff_orig_len++] = original[i];
+    if (has_sp_pending) {
+        for (uint32_t i = 0; i < sp_half_py_len && eff_orig_len < kMaxBuffer; ++i)
+            eff_orig[eff_orig_len++] = sp_half_py[i];
+    }
+
     Segment segments[kMaxSegments];
     bool complete = false;
     char lower_buf[kMaxBuffer];
-    for (uint32_t i = 0; i < len; ++i) lower_buf[i] = lower_ascii(buffer[i]);
+    for (uint32_t i = 0; i < eff_len; ++i) lower_buf[i] = lower_ascii(eff_buf[i]);
     uint32_t segment_count =
-        segment(lower_buf, len, segments, kMaxSegments, &complete);
+        segment(lower_buf, eff_len, segments, kMaxSegments, &complete);
     /* v-mode (v123, v1+2) is not pinyin: show one plain segment instead of
      * pretending every digit is an incomplete syllable. */
     bool plain = true;
-    for (uint32_t i = 0; i < len; ++i) {
-        if (!ascii_alpha(buffer[i]) && buffer[i] != '\'') {
+    bool has_upper = false;
+    for (uint32_t i = 0; i < eff_len; ++i) {
+        if (eff_buf[i] >= 'A' && eff_buf[i] <= 'Z') has_upper = true;
+        if (!ascii_alpha(eff_buf[i]) && eff_buf[i] != '\'') {
             plain = false;
             break;
         }
     }
     if (!plain) {
-        segment_count = len > 0 ? 1 : 0;
+        segment_count = eff_len > 0 ? 1 : 0;
         segments[0].start = 0;
-        segments[0].end = len;
+        segments[0].end = eff_len;
         segments[0].type = 0;
     }
 
@@ -1286,10 +1314,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("state");
     w.map((!commit_phase && has_locked) ? 6 : 2);
     w.key("buf");
-    /* State keeps exactly what was typed, not the corrected spelling, so the
-     * next key is appended to the original and backspace stays predictable.
-     * On a commit the composition is gone; workspace still carries the raw
-     * text so translate and format can resolve the selection. */
+    /* State keeps ONLY completed typed letters (excluding pending Shuangpin half
+     * key), so the 2nd Shuangpin key or Backspace operates cleanly. */
     w.text(original, commit_phase ? 0 : original_len);
     w.key("cur");
     w.u64(commit_phase ? 0 : cursor);
@@ -1307,21 +1333,16 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     }
 
     w.key("workspace");
-    w.map(has_locked ? 12 : 10);
+    w.map(10 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0));
     w.key("raw");
-    w.text(buffer, len);
+    w.text(eff_buf, eff_len);
     w.key("input");
-    w.text(original, original_len);
-    /* The corrected spelling is offered to translate, never substituted into
-     * the preedit: deleting letters under the user's eyes is surprising, and
-     * the literal reading (xxie -> 谢谢) is often the intended one. */
+    w.text(eff_orig, eff_orig_len);
     w.key("corrected");
     if (correction && correction->valid)
         w.text(correction->text, correction->len);
     else
         w.text("", 0);
-    /* Every ranked reading (primary structural tier first, then same-edit
-     * runner-ups), for translate to score against its dictionary. */
     w.key("corrections");
     if (correction && correction->valid && correction->alt_count > 0) {
         w.array(correction->alt_count);
@@ -1333,7 +1354,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("primary_corrections");
     w.u64((correction && correction->valid) ? correction->primary_count : 0);
     w.key("soft_corrections");
-    if (len > 0 && g_soft.count > 0) {
+    if (eff_len > 0 && g_soft.count > 0) {
         w.array(g_soft.count);
         for (uint32_t i = 0; i < g_soft.count; ++i) {
             w.map(2);
@@ -1346,9 +1367,9 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.array(0);
     }
     w.key("syllables");
-    w.array(len > 0 ? segment_count : 0);
-    for (uint32_t i = 0; i < segment_count && len > 0; ++i)
-        w.text(buffer + segments[i].start, segments[i].end - segments[i].start);
+    w.array(eff_len > 0 ? segment_count : 0);
+    for (uint32_t i = 0; i < segment_count && eff_len > 0; ++i)
+        w.text(eff_buf + segments[i].start, segments[i].end - segments[i].start);
     w.key("marks");
     if (correction && correction->valid) {
         const uint32_t count = correction->edits_count < kMaxMarks
@@ -1369,17 +1390,9 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     } else {
         w.array(0);
     }
-    /* True only when the raw letters split into complete syllables. Mixed
-     * input uses this to tell "goo"/"hel" (English-looking) from "ni"/"nihao"
-     * (real pinyin); v-mode digits and abbreviations are not pinyin either. */
     w.key("complete");
-    w.boolean(plain && complete);
+    w.boolean(plain && complete && !has_sp_pending);
 
-    /* The classic abbreviation: one complete syllable plus the next
-     * syllable's initial (`benj`, `key`, `zhongg`). Longer inputs have
-     * already spelled another complete syllable (`linux` = li+nu+x), so
-     * they are not abbreviations. Mixed input keeps Chinese ahead of English
-     * for this shape. */
     const bool abbreviation = plain && !complete && segment_count == 2 &&
                               segments[0].type == 0;
     w.key("abbreviation");
@@ -1390,6 +1403,12 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.key("locked_raw");
         w.text(lp->raw, lp->raw_len);
     }
+    if (has_sp_pending) {
+        w.key("shuangpin_pending");
+        w.boolean(true);
+        w.key("shuangpin_base_len");
+        w.u64(len);
+    }
 
     w.key("handled");
     w.boolean(handled);
@@ -1397,14 +1416,94 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("commands");
     if (commit_phase) {
         w.array(0);
-    } else if (len > 0 || has_locked) {
-        char comp[kMaxLockedText + kMaxBuffer];
+    } else if (eff_len > 0 || has_locked) {
+        char comp[kMaxLockedText + kMaxBuffer * 2];
         uint32_t comp_len = 0;
         const uint32_t lock_bytes = has_locked ? lp->text_len : 0;
         for (uint32_t i = 0; i < lock_bytes; ++i) comp[comp_len++] = lp->text[i];
-        for (uint32_t i = 0; i < len; ++i) comp[comp_len++] = buffer[i];
+
+        const bool is_shape_like =
+            !sp_active && eff_len >= 2 &&
+            (eff_buf[0] == 'u' || eff_buf[0] == '`');
+        bool has_real_syl = false;
+        for (uint32_t i = 0; i < segment_count; ++i) {
+            if (segments[i].type == 0 &&
+                ((segments[i].end - segments[i].start) >= 2 ||
+                 segment_count >= 2)) {
+                has_real_syl = true;
+                break;
+            }
+        }
+        const bool use_spaced =
+            g_segment_preedit && plain && !has_upper && !is_shape_like &&
+            (has_real_syl || (lock_bytes > 0 && eff_len > 0));
+
+        const uint32_t eff_cursor = has_sp_pending ? eff_len : cursor;
+        uint32_t disp_cursor = lock_bytes + eff_cursor;
+        Segment disp_segs[kMaxSegments];
+
+        if (!use_spaced || eff_len == 0) {
+            for (uint32_t i = 0; i < eff_len; ++i) comp[comp_len++] = eff_buf[i];
+            disp_cursor = lock_bytes + eff_cursor;
+            for (uint32_t i = 0; i < segment_count; ++i) {
+                disp_segs[i].start = lock_bytes + segments[i].start;
+                disp_segs[i].end = lock_bytes + segments[i].end;
+                disp_segs[i].type = segments[i].type;
+            }
+        } else {
+            bool cursor_mapped = false;
+            if (eff_cursor == 0) {
+                disp_cursor = comp_len;
+                cursor_mapped = true;
+            }
+            if (lock_bytes > 0 && eff_len > 0 && comp_len < sizeof(comp)) {
+                comp[comp_len++] = ' ';
+                if (eff_cursor == 0) disp_cursor = comp_len;
+            }
+            uint32_t raw_pos = 0;
+            for (uint32_t i = 0; i < segment_count; ++i) {
+                /* Copy any explicit apostrophe separators before segments[i]. */
+                bool had_apostrophe = false;
+                while (raw_pos < segments[i].start && comp_len < sizeof(comp)) {
+                    if (!cursor_mapped && raw_pos == eff_cursor) {
+                        disp_cursor = comp_len;
+                        cursor_mapped = true;
+                    }
+                    if (eff_buf[raw_pos] == '\'') had_apostrophe = true;
+                    comp[comp_len++] = eff_buf[raw_pos++];
+                }
+                if (i > 0 && !had_apostrophe && comp_len < sizeof(comp)) {
+                    const bool both_bare_initials =
+                        segments[i - 1].type == 2 && segments[i].type == 2 &&
+                        (segments[i - 1].end - segments[i - 1].start) == 1 &&
+                        (segments[i].end - segments[i].start) == 1;
+                    if (!both_bare_initials) {
+                        comp[comp_len++] = ' ';
+                    }
+                }
+                disp_segs[i].start = comp_len;
+                disp_segs[i].type = segments[i].type;
+                while (raw_pos < segments[i].end && comp_len < sizeof(comp)) {
+                    if (!cursor_mapped && raw_pos == eff_cursor) {
+                        disp_cursor = comp_len;
+                        cursor_mapped = true;
+                    }
+                    comp[comp_len++] = eff_buf[raw_pos++];
+                }
+                disp_segs[i].end = comp_len;
+            }
+            while (raw_pos < eff_len && comp_len < sizeof(comp)) {
+                if (!cursor_mapped && raw_pos == eff_cursor) {
+                    disp_cursor = comp_len;
+                    cursor_mapped = true;
+                }
+                comp[comp_len++] = eff_buf[raw_pos++];
+            }
+            if (!cursor_mapped) disp_cursor = comp_len;
+        }
+
         const uint32_t total_segs =
-            (lock_bytes > 0 ? 1u : 0u) + (len > 0 ? segment_count : 0u);
+            (lock_bytes > 0 ? 1u : 0u) + (eff_len > 0 ? segment_count : 0u);
         w.array(1);
         w.map(4);
         w.key("type");
@@ -1412,7 +1511,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.key("text");
         w.text(comp, comp_len);
         w.key("cursor");
-        w.u64(lock_bytes + cursor);
+        w.u64(disp_cursor);
         w.key("segments");
         w.array(total_segs);
         if (lock_bytes > 0) {
@@ -1424,14 +1523,14 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             w.key("type");
             w.u64(1);
         }
-        for (uint32_t i = 0; i < segment_count && len > 0; ++i) {
+        for (uint32_t i = 0; i < segment_count && eff_len > 0; ++i) {
             w.map(3);
             w.key("start");
-            w.u64(lock_bytes + segments[i].start);
+            w.u64(disp_segs[i].start);
             w.key("end");
-            w.u64(lock_bytes + segments[i].end);
+            w.u64(disp_segs[i].end);
             w.key("type");
-            w.u64(segments[i].type);
+            w.u64(disp_segs[i].type);
         }
     } else if (handled) {
         /* The composition is gone: finish it in the editor and drop the bar. */
@@ -1454,6 +1553,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     build_syllable_index();
     g_auto_correct = true;
     g_tap_correct = true;
+    g_segment_preedit = false;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -1461,6 +1561,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     bool value = true;
     if (settings.boolean("auto_correct", &value)) g_auto_correct = value;
     if (settings.boolean("tap_correct", &value)) g_tap_correct = value;
+    if (settings.boolean("segment_preedit", &value)) g_segment_preedit = value;
     return PIME_OK;
 }
 
@@ -1495,8 +1596,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool is_partial_select =
         has_type && text_is(type, type_len, "partial_select");
 
-    /* `reset` cancels the composition: drop the buffer and tell the host to
-     * finish the preedit and close the candidate bar. */
     if (has_type && text_is(type, type_len, "reset"))
         return respond(out, cap, out_len, buffer, 0, 0, buffer, 0, nullptr,
                        true, false, nullptr);
@@ -1506,9 +1605,27 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     span_text(frame.workspace_value("plugin/pime-keymap-default/action"),
               &action, &action_len);
 
+    bool sp_active = false;
+    span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/active"),
+              &sp_active);
     bool shuangpin_consumed = false;
     span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/consumed"),
               &shuangpin_consumed);
+    const char* sp_half_py = nullptr;
+    uint32_t sp_half_py_len = 0;
+    span_text(frame.workspace_value("plugin/pime-shuangpin-standard/half_pinyin"),
+              &sp_half_py, &sp_half_py_len);
+
+    auto append_sp_syllable = [&]() {
+        if (!shuangpin_consumed) return;
+        const char* syllable = nullptr;
+        uint32_t syllable_len = 0;
+        if (span_text(
+                frame.workspace_value("plugin/pime-shuangpin-standard/syllable"),
+                &syllable, &syllable_len)) {
+            append(buffer, &len, &cursor, syllable, syllable_len);
+        }
+    };
 
     bool commit_phase = false;
     if (is_partial_select) {
@@ -1537,11 +1654,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         }
     } else if (is_candidate) {
+        append_sp_syllable();
         commit_phase = true;
     } else if (is_key || is_text) {
-        /* Explicit URL prefixes ("www.", "ftp.", ...) or scheme names followed
-         * by ":" enter the URL strip; ordinary pinyin + "." precommits "。". */
-        if (len > 0 && buffer[0] != 'v' && buffer[0] != 'V') {
+        const bool is_v_calc_buf =
+            !sp_active && len > 0 && (buffer[0] == 'v' || buffer[0] == 'V') &&
+            (len == 1 || !ascii_alpha(buffer[1]));
+        if (len > 0 && !is_v_calc_buf) {
             const char* typed = nullptr;
             uint32_t typed_len = 0;
             if (frame.event.text("text", &typed, &typed_len) &&
@@ -1559,7 +1678,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         }
         if (text_is(action, action_len, "backspace")) {
-            if (cursor > 0 && erase_at(buffer, &len, &cursor, true)) {
+            if (shuangpin_consumed) {
+                /* pime-shuangpin-standard just dropped a pending half syllable. */
+                handled = true;
+            } else if (cursor > 0 && erase_at(buffer, &len, &cursor, true)) {
                 handled = true;
             } else if (lp.count > 0) {
                 --lp.count;
@@ -1608,18 +1730,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             lp.count = 0;
             lp.text_len = 0;
             lp.raw_len = 0;
+            sp_half_py = nullptr;
+            sp_half_py_len = 0;
             handled = true;
         } else if (text_is(action, action_len, "space") ||
                    text_is(action, action_len, "enter")) {
+            append_sp_syllable();
             commit_phase = true;
         } else if (shuangpin_consumed) {
             handled = true;
-            const char* syllable = nullptr;
-            uint32_t syllable_len = 0;
-            if (span_text(
-                    frame.workspace_value("plugin/pime-shuangpin-standard/syllable"),
-                    &syllable, &syllable_len))
-                append(buffer, &len, &cursor, syllable, syllable_len);
+            append_sp_syllable();
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
@@ -1628,30 +1748,23 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     }
 
-    /* Correction is only advertised through `corrected`/`marks`; the preedit
-     * and `raw` keep exactly what was typed (state already does), so backspace
-     * and the visible composition stay predictable. */
     Correction correction;
-    const char* display = buffer;
-    uint32_t display_len = len;
     const char* neighbour = nullptr;
     uint32_t neighbour_len = 0;
     frame.event.text("neighbour", &neighbour, &neighbour_len);
 
-    /* When the core starts a composition it may pass the whole typed text
-     * without state. Once state exists it is authoritative; otherwise a
-     * multi-letter `text` event is the composition itself. */
     MapView state_view = MapView::of(frame.root.get("state"));
     const bool has_state_buf = state_view.valid && state_view.get("buf").valid();
-    if (!has_state_buf && (is_text || is_key) && !commit_phase) {
+    if (!has_state_buf && (is_text || is_key) && !commit_phase &&
+        !shuangpin_consumed && !sp_active) {
         const char* incoming = nullptr;
         uint32_t incoming_len = 0;
         if (frame.event_text(&incoming, &incoming_len) && incoming_len > 0 &&
             incoming_len <= kMaxBuffer) {
-            /* A whole composition may also be a v-mode number/expression
-             * ("v123", "v1+2"), whose body is not made of letters. */
             bool pure = true;
-            const bool v_body = lower_ascii(incoming[0]) == 'v';
+            const bool v_body =
+                lower_ascii(incoming[0]) == 'v' &&
+                (incoming_len == 1 || !ascii_alpha(incoming[1]));
             for (uint32_t i = 0; i < incoming_len; ++i) {
                 const char c = lower_ascii(incoming[i]);
                 const bool ok =
@@ -1665,7 +1778,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                     break;
                 }
             }
-            if (pure && (action_len == 0 || shuangpin_consumed)) {
+            if (pure && action_len == 0) {
                 Buffer b(buffer, kMaxBuffer);
                 for (uint32_t i = 0; i < incoming_len; ++i)
                     b.append(incoming[i]);
@@ -1675,10 +1788,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     }
 
-    /* u-mode ("umumu") and the glyph filter ("`mu") are component codes, not
-     * pinyin; spelling correction would "fix" the leading u into ou. Skip
-     * correction when uppercase letters are present ("Zhang", "nihaoABC"). */
-    const bool shape_mode = len >= 2 && (buffer[0] == 'u' || buffer[0] == '`');
+    const bool shape_mode =
+        !sp_active && len >= 2 && (buffer[0] == 'u' || buffer[0] == '`');
     bool has_upper = false;
     for (uint32_t i = 0; i < len; ++i) {
         if (buffer[i] >= 'A' && buffer[i] <= 'Z') {
@@ -1686,14 +1797,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             break;
         }
     }
-    if (g_auto_correct && len > 0 && !shape_mode && !has_upper)
+    if (g_auto_correct && len > 0 && !shape_mode && !has_upper && sp_half_py_len == 0)
         correct(buffer, len, neighbour, neighbour_len, &correction);
 
-    (void)display;
-    (void)display_len;
     return respond(out, cap, out_len, buffer, len, cursor, buffer, len,
                    correction.valid ? &correction : nullptr, handled,
-                   commit_phase, &lp);
+                   commit_phase, &lp, sp_half_py, sp_half_py_len, sp_active);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
@@ -1712,6 +1821,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
 PIME_EXPORT void pime_shutdown(void) {
     g_auto_correct = true;
     g_tap_correct = true;
+    g_segment_preedit = false;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

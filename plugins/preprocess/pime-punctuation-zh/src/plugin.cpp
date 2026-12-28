@@ -12,10 +12,6 @@
  *   - multi_char: "^" -> "……", "_" -> "——" (multi-character output);
  *   - quotes: chinese (alternating “ ” / ‘ ’) or straight (pass through).
  *
- * Paired-bracket auto-insertion (typing "(" inserts "（）" and places the caret
- * between them) needs editor caret control; the command ABI has no caret-move
- * command, so it is not approximated.
- *
  * State: { quote_open: bool } so quotes alternate across calls.
  */
 #include <pime/plugin_api.h>
@@ -68,12 +64,28 @@ char ascii_lower_ch(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
+/* Ignores visual syllable-separator spaces in composition text. */
 bool text_iequal(const char* text, uint32_t len, const char* expected) {
-    if (!text || len != cstr_len(expected)) return false;
+    if (!text) return false;
+    const uint32_t exp_len = cstr_len(expected);
+    uint32_t j = 0;
     for (uint32_t i = 0; i < len; ++i) {
-        if (ascii_lower_ch(text[i]) != expected[i]) return false;
+        if (text[i] == ' ') continue;
+        if (j >= exp_len || ascii_lower_ch(text[i]) != expected[j])
+            return false;
+        ++j;
     }
-    return true;
+    return j == exp_len;
+}
+
+bool is_v_calc_composition(const char* comp, uint32_t comp_len) {
+    if (!comp || comp_len == 0) return false;
+    if (comp[0] != 'v' && comp[0] != 'V') return false;
+    for (uint32_t i = 1; i < comp_len; ++i) {
+        if (comp[i] == ' ') continue;
+        return !ascii_alpha(comp[i]);
+    }
+    return true; /* bare "v" or "V" allows starting v-expression (e.g. "v-5", "v.5", "v(2)") */
 }
 
 bool blocked_action(const char* action, uint32_t len) {
@@ -189,10 +201,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
     /* A mark typed while a preedit is active must first commit that preedit:
-     * ask the core to replay the key after a synthetic Space commit. The probe
-     * pass only emits `precommit`; the replay runs the normal conversion with
-     * an empty buffer. URL (`strip`), URL-start `.`/`:` and the apostrophe
-     * separator are left to downstream plugins. */
+     * ask the core to replay the key after a synthetic Space commit. */
     {
         const char* type = nullptr;
         uint32_t type_len = 0;
@@ -221,7 +230,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 (c == '.' && comp_len > 0 && is_url_dot_prefix(comp, comp_len)) ||
                 (c == ':' && comp_len > 0 && is_scheme(comp, comp_len));
             bool v_operator = false;
-            if (comp_len > 0 && (comp[0] == 'v' || comp[0] == 'V')) {
+            if (is_v_calc_composition(comp, comp_len)) {
                 switch (c) {
                     case '+': case '-': case '*': case '/': case '%':
                     case '^': case '(': case ')': case '.': case '=':
@@ -233,8 +242,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
             uint64_t modifiers = 0;
             frame.event.uint("modifiers", &modifiers);
-            /* Shift (1ull) produces '!', '?', ':', '"', '_' etc.; only
-             * Ctrl/Alt/Meta (2|4|8) are host shortcuts. */
             const bool shortcut = (modifiers & (2ull | 4ull | 8ull)) != 0;
             const char* action = nullptr;
             uint32_t action_len = 0;
@@ -278,15 +285,11 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
                        has_squote, nullptr, 0, false);
 
-    /* The host marks keys it routed as raw input (an apostrophe used as a
-     * pinyin syllable separator); those are never rewritten. */
     bool literal = false;
     if (frame.event.boolean("literal", &literal) && literal)
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
                        has_squote, nullptr, 0, false);
 
-    /* Shift is how "?" ":" and friends are typed, so only Ctrl/Alt/Meta
-     * release the key (the host owns those shortcuts). */
     uint64_t modifiers = 0;
     if (frame.event.uint("modifiers", &modifiers) && (modifiers & ~1ull) != 0)
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
@@ -316,7 +319,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         if (input == ':' && is_scheme(composition, composition_len))
             return respond(out, cap, out_len, quote_open, has_quote,
                            squote_open, has_squote, nullptr, 0, false);
-        if (composition[0] == 'v' || composition[0] == 'V') {
+        if (is_v_calc_composition(composition, composition_len)) {
             switch (input) {
                 case '+': case '-': case '*': case '/': case '%': case '^':
                 case '(': case ')': case '.': case '=':

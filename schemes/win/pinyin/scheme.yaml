@@ -1,24 +1,23 @@
-# 桌面全拼方案包（V4 精简神经主链）。Windows 默认安装的两个方案包之一。
-# 链由 chain.yaml 编译得到；plugins 是包内携带的插件副本清单。
+# 桌面全拼方案包（V4 神经流式 + PDI1 百万词库主链）。Windows 默认安装的两个方案包之一。
 api: 1
 id: pinyin
 name: 拼音
-description: 全拼默认（桌面 · V4 神经整句）
-version: 2.0.0
+description: 全拼默认（桌面 · V4 神经整句 + 百万词库）
+version: 2.1.0
 chain: pinyin.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.4.2 }
-  - { id: pime-punctuation-zh, version: 2.3.2 }
-  - { id: pime-pinyin-parse, version: 1.8.2 }
+  - { id: pime-punctuation-zh, version: 2.3.3 }
+  - { id: pime-pinyin-parse, version: 1.8.3 }
   - { id: pime-shape-parse, version: 1.0.2 }
-  - { id: pime-special-candidates, version: 1.0.2 }
+  - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }
-  - { id: pime-shape-translate, version: 1.0.2 }
-  - { id: pime-neural-context, version: 2.0.3 }
-  - { id: pime-hans-hant, version: 1.0.3 }
+  - { id: pime-shape-translate, version: 1.0.3 }
+  - { id: pime-neural-context, version: 2.1.2 }
+  - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }
   - { id: pime-clipboard, version: 2.2.3 }
-  - { id: pime-candidates-format, version: 1.7.3 }
+  - { id: pime-candidates-format, version: 1.7.4 }
   - { id: pime-app-mode, version: 1.0.4 }
   - { id: pime-model-manager, version: 1.0.2 }

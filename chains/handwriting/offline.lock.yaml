@@ -8,13 +8,13 @@ core: 1.0.0
 plugins:
 - id: pime-handwriting-ncnn
   version: 1.1.2
-  code_hash: sha256:75cb67911fbfd4d8a695d30b12b8f817e3bcf39171e149d2c8826538596b07eb
+  code_hash: sha256:unbuilt
 - id: pime-candidates-format
-  version: 1.7.3
-  code_hash: sha256:120e16e011e28dc627dce09bb9ea79a1cdbefc3537e5be35dde99ef2a34bfda7
+  version: 1.7.4
+  code_hash: sha256:unbuilt
 - id: pime-learn-frequency
   version: 1.0.0
-  code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01
+  code_hash: sha256:unbuilt
 - id: pime-user-dict
   version: 1.0.0
-  code_hash: sha256:6fb55442bbafa3c638647a0b18fc80b35d1870927a9bde8edfab5bc296e2313c
+  code_hash: sha256:unbuilt

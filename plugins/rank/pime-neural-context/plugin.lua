@@ -1,14 +1,15 @@
--- pime-neural-context 2.0.0: V4 End-to-End Streaming Neural IME Engine
+-- pime-neural-context 2.1.1: V4 End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
--- Primary standalone decoder on the streamlined PIME desktop pinyin chain:
---   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, apostrophes)
---     + simultaneous mixed-English + long whole sentences (`ime_engine_v4.c`)
+-- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
+--   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes)
+--     + zero-copy PDI1 (1.6M+ base & user external .pdict) lexicon cohesion fusion
+--     + simultaneous mixed-English + hierarchical prefix partial word/char selection
+--   - Full single-syllable homophone recall (100+ chars ranked by neural context + unigram freq)
 --   - Context-aware Bayes Pinyin & English typo correction + optional fuzzy pinyin
 --   - Arbitrary-position Cursor FIM disambiguation & next-word association
 --   - Multi-user isolated dynamic user dictionary & real-time 1-shot commit learning
---     persisted per user in `pime.store` (`ime_profile_v1` + `usr/` sync)
---   - Graceful compatibility with special modes (u-shape, v-calc, shortcuts, dates,
---     URL mode, capitalized/mixed-case input, and V3 fallback if a V3 model is loaded).
+--   - Seamless co-existence with v-calculator (v123/v1+2), u-shape/backtick glyph filter,
+--     shortcuts, dates/times, CamelCase/iPhone/ChatGPT, and inline emoji suggestions.
 
 local cfg = {
   enabled = true,
@@ -22,9 +23,24 @@ local cfg = {
   enable_fim = true,
   enable_personalization = true,
   predict_enabled = true,
+  emoji_suggest = true,
   beam_width = 6,
-  max_candidates = 12,
+  max_candidates = 96,
   temperature_pct = 115,
+}
+
+local EMOJI_MAP = {
+  ["哈哈"] = "😂", ["开心"] = "😄", ["笑"] = "😄", ["微笑"] = "🙂",
+  ["谢谢"] = "🙏", ["感谢"] = "🙏", ["爱你"] = "😘", ["喜欢"] = "❤️",
+  ["爱心"] = "❤️", ["加油"] = "💪", ["好的"] = "👌", ["赞"] = "👍",
+  ["点赞"] = "👍", ["厉害"] = "👍", ["哭"] = "😭", ["难过"] = "😢",
+  ["生气"] = "😠", ["晚安"] = "🌙", ["早安"] = "☀️", ["生日"] = "🎂",
+  ["生日快乐"] = "🎂", ["恭喜"] = "🎉", ["庆祝"] = "🎉", ["干杯"] = "🍻",
+  ["咖啡"] = "☕", ["火箭"] = "🚀",
+}
+
+local DEDICATED_SPECIAL_CODES = {
+  rq = true, sj = true, xq = true, iso = true,
 }
 
 local ROLLING_TTL_MS = 15000
@@ -72,6 +88,31 @@ local function compute_opt_flags()
   if cfg.fuzzy_ng_n then f = f + 16 end
   if cfg.en_typo then f = f + 32 end
   return f
+end
+
+-- Only treat v/V as v-mode calculator/number when followed by non-alpha (v123, v1+2, v-5, v.5, v(2)).
+-- English words starting with v ("vip", "vue", "vscode", "video", "vim") are decoded normally!
+local function is_v_calc_input(s)
+  if type(s) ~= "string" or #s < 2 then return false end
+  local b1 = s:byte(1)
+  if b1 ~= 118 and b1 ~= 86 then return false end
+  local b2 = s:byte(2)
+  local is_alpha2 = (b2 >= 65 and b2 <= 90) or (b2 >= 97 and b2 <= 122)
+  return not is_alpha2
+end
+
+local function is_pure_ascii_word(s)
+  return type(s) == "string" and #s >= 1 and s:match("^[A-Za-z0-9_%-%.]+$") ~= nil
+end
+
+local function count_utf8_chars(s)
+  if type(s) ~= "string" then return 0 end
+  local n = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+  end
+  return n
 end
 
 local function trim_tail_utf8(s, max_bytes)
@@ -190,9 +231,6 @@ local function clear_rolling(sid)
 end
 
 local function detect_domain(ctx)
-  -- Use the best-calibrated universal Chinese + mixed CN-EN prior (`im`) across
-  -- desktop chat, editors, terminals, and browsers so formal-encyclopedia (`doc`)
-  -- or sparse (`search`) domain tokens never skew daily Chinese / mixed-Jianpin input.
   return "im"
 end
 
@@ -250,24 +288,31 @@ local function sync_store_user_dict(clear_first)
   last_usr_ver = pime.store.get("usr_ver") or ""
 end
 
-local function observe_commit(keys_str, word, before, after, dom)
+local function observe_commit(keys_str, word, before, after, dom, is_typo)
   if not session_id or not cfg.enable_personalization then return end
   if type(word) ~= "string" or #word == 0 then return end
-  pime.ml.run(session_id, {
-    op = "observe",
-    keys = keys_str or "",
-    before = before or "",
-    after = after or "",
-    committed = word,
-    prev_word = last_word,
-    domain = dom or "im",
-  })
-  last_word = word
-  can_undo = true
-  commit_count = commit_count + 1
-  if commit_count == 1 or (commit_count % 4 == 0) then
-    flush_profile()
+  local clean_k = (keys_str or ""):gsub("[^A-Za-z0-9]", "")
+  local n_chars = count_utf8_chars(word)
+  -- Guard user_dict against raw typo spellings and overly long full-sentence keys
+  if not is_typo and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
+    pime.ml.run(session_id, {
+      op = "observe",
+      keys = keys_str or "",
+      before = before or "",
+      after = after or "",
+      committed = word,
+      prev_word = last_word,
+      domain = dom or "im",
+    })
+    can_undo = true
+    commit_count = commit_count + 1
+    if commit_count == 1 or (commit_count % 4 == 0) then
+      flush_profile()
+    end
+  else
+    can_undo = false
   end
+  last_word = word
 end
 
 local init_attempted = false
@@ -296,17 +341,152 @@ local function ensure_session()
   return session_id ~= nil
 end
 
-local function decode_v4_candidates(input_raw, before, after, dom, opts)
-  local temp = (tonumber(cfg.temperature_pct) or 115) / 100.0
-  local max_c = tonumber(cfg.max_candidates) or 12
-  local bw = tonumber(cfg.beam_width) or 4
-  local use_u = cfg.enable_personalization and 1 or 0
+local function normalize_consumed(c_val, full_len, shuangpin_base)
+  local c = tonumber(c_val) or full_len
+  if c <= 0 or c > full_len then c = full_len end
+  -- When Shuangpin has an uncommitted half-key tail, partial selection may only consume completed syllables
+  if shuangpin_base and shuangpin_base >= 0 and c < full_len then
+    if shuangpin_base == 0 or c > shuangpin_base then
+      c = full_len
+    end
+  end
+  return c
+end
 
-  -- 1. Capitalized leading word (e.g. "Zhang", "GitHub"): keep exact literal first
+local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_items, special_items, shortcut_items)
+  local full_len = #input_raw
+  local seen = {}
+  for i = 1, #list do seen[list[i].text] = true end
+
+  -- 1. Merge u-mode shape candidates without killing English words ("ui", "url", "usb", "user", "use")
+  if shape_mode == "shape" and type(shape_items) == "table" and #shape_items > 0 then
+    local exact_shapes = {}
+    local comp_shapes = {}
+    for i = 1, #shape_items do
+      local sh = shape_items[i]
+      if type(sh) == "table" and type(sh.text) == "string" and #sh.text > 0 and not seen[sh.text] then
+        seen[sh.text] = true
+        local entry = {
+          text = sh.text,
+          consumed = full_len,
+          score = tonumber(sh.score) or 6000,
+          comment = sh.comment or "拆字",
+        }
+        if sh.comment == "拆字" then
+          exact_shapes[#exact_shapes + 1] = entry
+        else
+          comp_shapes[#comp_shapes + 1] = entry
+        end
+      end
+    end
+    if #exact_shapes > 0 then
+      -- Exact component composition ("umumu" -> 林) wins #1!
+      local out = {}
+      for i = 1, #exact_shapes do out[#out + 1] = exact_shapes[i] end
+      for i = 1, #list do out[#out + 1] = list[i] end
+      for i = 1, #comp_shapes do out[#out + 1] = comp_shapes[i] end
+      list = out
+    elseif #comp_shapes > 0 then
+      -- Prefix shape completions ("us" -> 水(补全hui), "use" -> 森(补全n)) sit right after clean top-1 English if present
+      local out = {}
+      local idx = 1
+      if #list > 0 and not list[1].is_typo then
+        out[#out + 1] = list[1]
+        idx = 2
+      end
+      for i = 1, #comp_shapes do out[#out + 1] = comp_shapes[i] end
+      for i = idx, #list do out[#out + 1] = list[i] end
+      list = out
+    end
+  end
+
+  -- 2. Merge shortcuts & special date/time candidates WITHOUT wiping normal Chinese words ("今天", "现在", "时间", "单位", "邮箱")!
+  local aux = {}
+  if type(shortcut_items) == "table" then
+    for i = 1, #shortcut_items do
+      local sc = shortcut_items[i]
+      if type(sc) == "table" and type(sc.text) == "string" and #sc.text > 0 and not seen[sc.text] then
+        seen[sc.text] = true
+        aux[#aux + 1] = {
+          text = sc.text,
+          consumed = full_len,
+          score = tonumber(sc.score) or 5600,
+          comment = sc.comment or "快捷",
+        }
+      end
+    end
+  end
+  if type(special_items) == "table" then
+    for i = 1, #special_items do
+      local sp = special_items[i]
+      if type(sp) == "table" and type(sp.text) == "string" and #sp.text > 0 and not seen[sp.text] then
+        seen[sp.text] = true
+        aux[#aux + 1] = {
+          text = sp.text,
+          consumed = full_len,
+          score = tonumber(sp.score) or 5500,
+          comment = sp.comment or "",
+        }
+      end
+    end
+  end
+  if #aux > 0 then
+    local out = {}
+    local lead_aux = DEDICATED_SPECIAL_CODES[input_raw:lower()] == true
+    if lead_aux or #list == 0 then
+      for i = 1, #aux do out[#out + 1] = aux[i] end
+      for i = 1, #list do out[#out + 1] = list[i] end
+    else
+      -- Keep natural Chinese word #1 (e.g. "今天", "现在", "时间", "明天", "单位"), place dynamic date/time/shortcut directly at #2!
+      out[#out + 1] = list[1]
+      for i = 1, #aux do out[#out + 1] = aux[i] end
+      for i = 2, #list do out[#out + 1] = list[i] end
+    end
+    list = out
+  end
+
+  -- 3. Optional non-intrusive inline Emoji suggestion at slot #3 when #1 matches an emotion/chat word
+  if cfg.emoji_suggest and #list >= 1 then
+    local em = EMOJI_MAP[list[1].text]
+    if em and not seen[em] then
+      seen[em] = true
+      local ins_at = math.min(#list + 1, 3)
+      table.insert(list, ins_at, {
+        text = em,
+        consumed = full_len,
+        score = 4500,
+        comment = "表情",
+      })
+    end
+  end
+
+  -- 4. Always provide exact ASCII literal fallback so OOV identifiers/acronyms are always committable
+  if is_pure_ascii_word(input_raw) and #input_raw >= 1 and not seen[input_raw] then
+    seen[input_raw] = true
+    list[#list + 1] = {
+      text = input_raw,
+      consumed = full_len,
+      score = (#list == 0) and 5000 or 1,
+      comment = "",
+    }
+  end
+
+  return list
+end
+
+local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangpin_base)
+  local temp = (tonumber(cfg.temperature_pct) or 115) / 100.0
+  local max_c = tonumber(cfg.max_candidates) or 96
+  local bw = tonumber(cfg.beam_width) or 6
+  local use_u = cfg.enable_personalization and 1 or 0
+  local full_len = #input_raw
+
+  -- 1. Capitalized leading word (e.g. "Zhang", "GitHub", "VSCode"): keep exact literal first
   if input_raw:match("^[A-Z][A-Za-z0-9_%-%.]*$") then
     local list = {
-      { text = input_raw, consumed = #input_raw, score = 10000, comment = "" },
+      { text = input_raw, consumed = full_len, score = 10000, comment = "", is_english = true },
     }
+    local seen = { [input_raw] = true }
     local res = pime.ml.run(session_id, {
       op = "decode",
       keys = input_raw:lower(),
@@ -314,7 +494,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts)
       after = after,
       domain = dom,
       beam_width = bw,
-      top_k = math.max(4, max_c - 1),
+      top_k = math.min(32, math.max(8, max_c - 1)),
       temperature = temp,
       opt_flags = opts,
       use_user = use_u,
@@ -322,12 +502,15 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts)
     if type(res) == "table" and type(res.items) == "table" then
       for i = 1, #res.items do
         local it = res.items[i]
-        if type(it) == "table" and type(it.text) == "string" and it.text ~= input_raw then
+        if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not seen[it.text] then
+          seen[it.text] = true
           list[#list + 1] = {
             text = it.text,
-            consumed = #input_raw,
+            consumed = normalize_consumed(it.consumed, full_len, shuangpin_base),
             score = math.floor((tonumber(it.prob) or 0) * 9000),
             comment = it.is_typo and "纠错" or "",
+            is_typo = it.is_typo == true,
+            is_english = it.is_english == true,
           }
         end
       end
@@ -335,40 +518,93 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts)
     return list
   end
 
-  -- 2. Lowercase pinyin prefix + uppercase trailing tag (e.g. "fanganA" -> "方案A")
-  local low_pref, up_suf = input_raw:match("^([a-z']+)([A-Z][A-Za-z0-9]*)$")
+  -- 2. Lowercase prefix + internal uppercase tail (e.g. "iPhone", "woyongiPhone", "chatGPT", "macOS", "fanganA")
+  local low_pref, up_suf = input_raw:match("^([a-z']+)([A-Z][A-Za-z0-9_%-%.]*)$")
   if low_pref and up_suf then
+    -- 2a. Pure i/e-prefixed brand ("iPhone", "iPad", "iOS", "iCloud", "eBay") -> literal brand #1!
+    if low_pref == "i" or low_pref == "e" then
+      return {
+        { text = input_raw, consumed = full_len, score = 10000, comment = "", is_english = true },
+      }
+    end
+
+    -- 2b. Chinese prefix + iPhone/iPad/iOS ("woyongiPhone" -> "woyong" + "iPhone" -> "我用iPhone"!)
+    local cn_pref = low_pref
+    local tail_suf = up_suf
+    if #low_pref >= 2 and low_pref:sub(-1) == "i" and up_suf:match("^P[A-Za-z]+") or
+       (#low_pref >= 2 and low_pref:sub(-1) == "i" and (up_suf == "OS" or up_suf:match("^Cloud") or up_suf:match("^Mac"))) then
+      cn_pref = low_pref:sub(1, -2)
+      tail_suf = "i" .. up_suf
+    end
+
+    local list = {}
+    local seen = {}
+    -- If whole input_raw is a pure CamelCase ASCII identifier (e.g. "chatGPT", "macOS", "openAI", "typeScript"),
+    -- offer the exact typed CamelCase token FIRST before Chinese+suffix interpretations!
+    local camel_word = (#cn_pref <= 5 and not cn_pref:find("'", 1, true) and #tail_suf >= 2)
+    if camel_word then
+      seen[input_raw] = true
+      list[#list + 1] = {
+        text = input_raw,
+        consumed = full_len,
+        score = 10000,
+        comment = "",
+        is_english = true,
+      }
+    end
+
     local res = pime.ml.run(session_id, {
       op = "decode",
-      keys = low_pref,
+      keys = cn_pref,
       before = before,
       after = after,
       domain = dom,
       beam_width = bw,
-      top_k = max_c,
+      top_k = math.min(24, max_c),
       temperature = temp,
       opt_flags = opts,
       use_user = use_u,
     })
-    local list = {}
     if type(res) == "table" and type(res.items) == "table" then
       for i = 1, #res.items do
         local it = res.items[i]
         if type(it) == "table" and type(it.text) == "string" and #it.text > 0 then
-          list[#list + 1] = {
-            text = it.text .. up_suf,
-            consumed = #input_raw,
-            score = math.floor((tonumber(it.prob) or 0) * 10000),
-            comment = it.is_typo and "纠错" or "",
-          }
+          local it_cons = tonumber(it.consumed) or #cn_pref
+          -- Never concatenate `tail_suf` onto an English prefix completion (prevents "ChatGPT" + "GPT" = "ChatGPTGPT"!)
+          if not it.is_english then
+            if it_cons >= #cn_pref then
+              local combined = it.text .. tail_suf
+              if not seen[combined] then
+                seen[combined] = true
+                list[#list + 1] = {
+                  text = combined,
+                  consumed = full_len,
+                  score = math.floor((tonumber(it.prob) or 0) * 9500),
+                  comment = it.is_typo and "纠错" or "",
+                  is_typo = it.is_typo == true,
+                }
+              end
+            elseif it_cons > 0 and not seen[it.text] then
+              seen[it.text] = true
+              list[#list + 1] = {
+                text = it.text,
+                consumed = it_cons,
+                score = math.floor((tonumber(it.prob) or 0) * 7000),
+                comment = "",
+              }
+            end
+          end
         end
       end
     end
-    list[#list + 1] = { text = input_raw, consumed = #input_raw, score = 1, comment = "" }
+    if not seen[input_raw] then
+      seen[input_raw] = true
+      list[#list + 1] = { text = input_raw, consumed = full_len, score = 1, comment = "", is_english = true }
+    end
     return list
   end
 
-  -- 3. Standard V4 end-to-end streaming decode (whole sentence, mixed pinyin, mixed EN, typo, user dict)
+  -- 3. Standard V4 end-to-end streaming decode (whole sentence, PDI1 lexicon, mixed EN, partial words, homophones)
   local res = pime.ml.run(session_id, {
     op = "decode",
     keys = input_raw,
@@ -381,51 +617,25 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts)
     opt_flags = opts,
     use_user = use_u,
   })
-  if type(res) ~= "table" or type(res.items) ~= "table" or #res.items == 0 then
-    return nil
-  end
-
   local list = {}
   local seen = {}
-  for i = 1, #res.items do
-    local it = res.items[i]
-    if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not seen[it.text] then
-      seen[it.text] = true
-      list[#list + 1] = {
-        text = it.text,
-        consumed = #input_raw,
-        score = math.floor((tonumber(it.prob) or 0) * 10000),
-        comment = it.is_typo and "纠错" or "",
-      }
-    end
-  end
-
-  -- Merge any upstream special candidates (e.g. date/time for rq/sj/xq) right after #1
-  local spec = pime.workspace.get("plugin/pime-special-candidates/candidates")
-  if type(spec) == "table" and #spec > 0 and #list > 0 then
-    local merged = { list[1] }
-    local mseen = { [list[1].text] = true }
-    for i = 1, #spec do
-      local sp = spec[i]
-      if type(sp) == "table" and type(sp.text) == "string" and #sp.text > 0 and not mseen[sp.text] then
-        mseen[sp.text] = true
-        merged[#merged + 1] = {
-          text = sp.text,
-          consumed = #input_raw,
-          score = tonumber(sp.score) or 5000,
-          comment = sp.comment or "",
+  if type(res) == "table" and type(res.items) == "table" then
+    for i = 1, #res.items do
+      local it = res.items[i]
+      if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not seen[it.text] then
+        seen[it.text] = true
+        local cons = normalize_consumed(it.consumed, full_len, shuangpin_base)
+        list[#list + 1] = {
+          text = it.text,
+          consumed = cons,
+          score = math.floor((tonumber(it.prob) or 0) * 10000),
+          comment = it.is_typo and "纠错" or "",
+          is_typo = it.is_typo == true,
+          is_english = it.is_english == true,
         }
       end
     end
-    for i = 2, #list do
-      if not mseen[list[i].text] then
-        mseen[list[i].text] = true
-        merged[#merged + 1] = list[i]
-      end
-    end
-    list = merged
   end
-
   return list
 end
 
@@ -450,7 +660,7 @@ function pime.process(input)
   local now = now_ms()
 
   local dom = detect_domain(ctx)
-  if type(ctx.page_size) == "number" and ctx.page_size >= 1 and ctx.page_size <= 64 then
+  if type(ctx.page_size) == "number" and ctx.page_size >= 1 and ctx.page_size <= 9 then
     page_size = ctx.page_size
   end
 
@@ -506,11 +716,16 @@ function pime.process(input)
     after = trim_after_sentence(after)
   end
 
-  local action = pime.workspace.get("plugin/pime-keymap-default/action") or ""
-  local raw = pime.workspace.get("plugin/pime-pinyin-parse/raw") or ""
-  local orig_input = pime.workspace.get("plugin/pime-pinyin-parse/input") or ""
-  local input_raw = (#orig_input > 0) and orig_input or raw
-  local locked = pime.workspace.get("plugin/pime-pinyin-parse/locked") or ""
+  local ws = input.workspace or {}
+  local action = ws["plugin/pime-keymap-default/action"] or ""
+  local raw = ws["plugin/pime-pinyin-parse/raw"] or ""
+  local orig_input = ws["plugin/pime-pinyin-parse/input"] or ""
+  local sp_pending = ws["plugin/pime-pinyin-parse/shuangpin_pending"] == true
+  local sp_base_val = ws["plugin/pime-pinyin-parse/shuangpin_base_len"]
+  local sp_base = (sp_base_val ~= nil) and tonumber((sp_base_val)) or nil
+  local input_raw = sp_pending and raw or ((#orig_input > 0) and orig_input or raw)
+  local locked = ws["plugin/pime-pinyin-parse/locked"] or ""
+  local locked_raw = ws["plugin/pime-pinyin-parse/locked_raw"] or ""
 
   -- 1. Escape cancels composition or hides idle prediction strip
   if ev_type == "key" and action == "escape" then
@@ -525,7 +740,7 @@ function pime.process(input)
 
   -- 1b. Clicking an idle cursor-prediction candidate commits it via pime-candidates-format
   if ev_type == "candidate" and #input_raw == 0 and #locked == 0 and idle_preds and #idle_preds > 0 then
-    pime.workspace.set("candidates", idle_preds)
+    out.workspace = { candidates = idle_preds }
     local idx = (type(ev.index) == "number") and (ev.index + 1) or nil
     if idx and idle_preds[idx] and type(idle_preds[idx].text) == "string" and #idle_preds[idx].text > 0 then
       local base = (#before > 0) and before or ""
@@ -572,30 +787,30 @@ function pime.process(input)
     end
   end
 
-  -- 3. Yield to explicit u-mode shape picker, shortcuts, or v-mode calculator
-  local shape = pime.workspace.get("plugin/pime-shape-translate/candidates")
-  if type(shape) == "table" and #shape > 0 then
+  -- 3. Yield ONLY to explicit backtick glyph filter (`mu) or real v-mode math/number expression (v123, v1+2).
+  --    Never shut down V4 on u-prefixed words ("ui", "url", "usb", "user"), v-prefixed words ("vip", "vue", "vscode"),
+  --    or shortcut/date words ("jintian", "xianzai", "shijian", "danwei", "youxiang")!
+  local sp_active = ws["plugin/pime-shuangpin-standard/active"] == true
+  local shape_mode = (not sp_active) and (ws["plugin/pime-shape-parse/mode"] or "") or ""
+  local shape_items = (not sp_active) and ws["plugin/pime-shape-translate/candidates"] or nil
+  if shape_mode == "glyph" and type(shape_items) == "table" and #shape_items > 0 then
     clear_cache()
     return out
   end
-  local shortcuts = pime.workspace.get("plugin/pime-shortcuts/candidates")
-  if type(shortcuts) == "table" and #shortcuts > 0 then
+  if not sp_active and is_v_calc_input(input_raw) then
     clear_cache()
     return out
-  end
-  if #input_raw > 0 then
-    local fb = input_raw:byte(1)
-    if fb == 118 or fb == 86 then -- 'v' or 'V' calculator/number mode
-      clear_cache()
-      return out
-    end
   end
 
-  -- 4. Track paging for digit selection
+  -- 4. Track paging for direct key-mode digit selection (clamped to valid page bounds)
   local is_paging = false
   if ev_type == "key" and #input_raw > 0 then
+    local last_p = 0
+    if cache_ranked and #cache_ranked > 0 then
+      last_p = math.max(0, math.floor((#cache_ranked - 1) / math.max(1, page_size)))
+    end
     if action == "pagedown" or action == "down" then
-      page_idx = page_idx + 1
+      if page_idx < last_p then page_idx = page_idx + 1 end
       is_paging = true
     elseif action == "pageup" or action == "up" then
       if page_idx > 0 then page_idx = page_idx - 1 end
@@ -603,10 +818,13 @@ function pime.process(input)
     elseif action == "home" then
       page_idx = 0
       is_paging = true
+    elseif action == "end" then
+      page_idx = last_p
+      is_paging = true
     end
   end
 
-  -- 5. Active Composition: V4 Standalone End-to-End Streaming Decoder
+  -- 5. Active Composition: V4 Standalone End-to-End Streaming Neural + Lexicon Decoder
   if is_v4_backend and (#input_raw > 0 or #locked > 0) then
     idle_preds = nil
     if cfg.enable_personalization and pime.store then
@@ -616,12 +834,13 @@ function pime.process(input)
         clear_cache()
       end
     end
-    -- Detect commit action on this frame (pime-candidates-format runs after us!)
+
     local commit_slot = nil
     if ev_type == "key" and action == "space" then
-      commit_slot = 1
+      commit_slot = page_idx * page_size + 1
     elseif ev_type == "key" and action == "digit" then
-      local d = tonumber(pime.workspace.get("plugin/pime-keymap-default/digit"))
+      local d_val = ws["plugin/pime-keymap-default/digit"]
+      local d = (d_val ~= nil) and tonumber((d_val)) or nil
       if d and d >= 1 and d <= 9 then
         commit_slot = page_idx * page_size + d
       end
@@ -629,22 +848,28 @@ function pime.process(input)
       commit_slot = ev.index + 1
     end
 
+    -- Include any partial-selected `locked` Chinese prefix in left neural context!
+    local eff_before = (#locked > 0) and (before .. locked) or before
     local opts = compute_opt_flags()
     local ranked = nil
-    if cache_ranked and cache_raw == input_raw and cache_before == before and
+    if cache_ranked and cache_raw == input_raw and cache_before == eff_before and
        cache_after == after and cache_dom == dom and cache_opts == opts and
+       ev_type ~= "partial_select" and
        (commit_slot ~= nil or is_paging or ev_type == "key") then
       ranked = cache_ranked
     end
 
     if not ranked and #input_raw > 0 then
-      ranked = decode_v4_candidates(input_raw, before, after, dom, opts)
+      local base_list = decode_v4_candidates(input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil)
+      local special_items = ws["plugin/pime-special-candidates/candidates"]
+      local shortcut_items = ws["plugin/pime-shortcuts/candidates"]
+      ranked = merge_auxiliary_candidates(base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items)
       if not is_paging and commit_slot == nil then
         page_idx = 0
       end
-      if ranked then
+      if ranked and #ranked > 0 then
         cache_raw = input_raw
-        cache_before = before
+        cache_before = eff_before
         cache_after = after
         cache_dom = dom
         cache_opts = opts
@@ -655,19 +880,22 @@ function pime.process(input)
     end
 
     if ranked and #ranked > 0 then
-      pime.workspace.set("candidates", ranked)
+      out.workspace = { candidates = ranked }
     end
-
-    -- Observe selected candidate into this user's V4 dynamic dict & rolling context
+    -- Observe ONLY full final commits (never partial-selection locks, which pime-core replays as `partial_select`!)
     if commit_slot ~= nil and ranked and ranked[commit_slot] then
       local picked = ranked[commit_slot]
       if type(picked) == "table" and type(picked.text) == "string" and #picked.text > 0 then
-        local full_word = (#locked > 0) and (locked .. picked.text) or picked.text
-        observe_commit(input_raw, full_word, before, after, dom)
-        local base = (#before > 0) and before or ""
-        set_rolling(sid, base .. full_word, now)
+        local p_cons = tonumber(picked.consumed) or #input_raw
+        if p_cons >= #input_raw or #input_raw == 0 then
+          local full_word = (#locked > 0) and (locked .. picked.text) or picked.text
+          local full_keys = (#locked_raw > 0) and (locked_raw .. input_raw) or input_raw
+          observe_commit(full_keys, full_word, before, after, dom, picked.is_typo)
+          local base = (#before > 0) and before or ""
+          set_rolling(sid, base .. full_word, now)
+          clear_cache()
+        end
       end
-      clear_cache()
     elseif ev_type == "key" and action == "enter" then
       clear_cache()
       clear_rolling(sid)
@@ -711,8 +939,7 @@ function pime.process(input)
       end
       if #items > 0 then
         idle_preds = items
-        pime.workspace.set("candidates", items)
-        pime.workspace.set("ghost", res.ghost or "")
+        out.workspace = { candidates = items, ghost = res.ghost or "" }
         out.commands = { { type = "show_candidates", items = cmd_items } }
       else
         idle_preds = nil

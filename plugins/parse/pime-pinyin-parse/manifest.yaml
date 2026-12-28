@@ -1,6 +1,6 @@
-description: 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑与网址模式
+description: 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑音节分隔与网址模式
 id: pime-pinyin-parse
-version: 1.8.2
+version: 1.8.3
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 3
@@ -26,5 +26,6 @@ limits:
 budget: { sync_us: 150, async_ms: 20 }
 settings:
   - { key: max_syllables, type: int, default: 8, min: 1, max: 16 }
+  - { key: segment_preedit, type: bool, default: false, label: 预编辑音节分隔, description: 在预编辑拼音音节之间自动留空分隔，便于核对长句切分, scope: general, order: 29 }
   - { key: auto_correct, type: bool, default: true, label: 拼音纠错, description: 自动纠正相邻键误触与字母颠倒拼写, scope: general, order: 30 }
   - { key: tap_correct, type: bool, default: true }

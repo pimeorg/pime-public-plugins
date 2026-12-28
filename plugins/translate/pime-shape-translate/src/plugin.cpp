@@ -200,19 +200,33 @@ bool glyph_group(const char* code, uint32_t code_len, const char* character,
     return false;
 }
 
+/* Accepts both CBOR text (major 3, WASM plugins) and bytes (major 2, Lua plugins). */
+bool span_str(Span s, const char** out, uint32_t* len) {
+    if (!s.valid() || (s.major() != 3 && s.major() != 2)) return false;
+    const uint8_t* p = s.p;
+    uint8_t major = 0;
+    uint64_t n = 0;
+    if (!read_head(&p, s.e, &major, &n)) return false;
+    if (n > static_cast<uint64_t>(s.e - p)) return false;
+    if (out) *out = reinterpret_cast<const char*>(p);
+    if (len) *len = static_cast<uint32_t>(n);
+    return true;
+}
+
 /* First text of the best current candidate array. */
 void first_candidate(const Frame& frame, const char** text, uint32_t* len) {
     static const char* const kSources[] = {
-        "pime-shortcuts",      "pime-hans-hant",
-        "pime-special-candidates", "pime-pinyin-rank",
-        "pime-rank-default",   "pime-pinyin-translate",
+        "pime-neural-context",   "pime-shortcuts",
+        "pime-hans-hant",        "pime-special-candidates",
+        "pime-pinyin-rank",      "pime-rank-default",
+        "pime-pinyin-translate",
     };
     for (const char* id : kSources) {
         WorkspaceKey key = full_key(id, "candidates");
         ArrayView array = ArrayView::of(frame.workspace_value(key.text));
         if (!array.valid || array.count == 0) continue;
         MapView item = MapView::of(array.at(0));
-        if (item.text("text", text, len)) return;
+        if (span_str(item.get("text"), text, len)) return;
     }
     *text = nullptr;
     *len = 0;

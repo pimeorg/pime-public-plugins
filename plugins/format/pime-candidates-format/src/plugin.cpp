@@ -47,16 +47,14 @@ bool g_show_comments = true;
  * (dates keep the ordinary first candidate), so preferring them never hides
  * anything the other arrays hold. */
 const char* const kCandidateSources[] = {
+    /* Traditional Chinese converter sits above neural-context so toggling
+     * pime-hans-hant ON converts V4 candidates cleanly (when OFF it emits 0). */
+    "pime-hans-hant",
+    /* V4 End-to-End Neural + PDI1 Lexicon engine (merges shortcuts, dates & u-shape). */
+    "pime-neural-context",
     "pime-shape-translate",
     "pime-shortcuts",
-    /* Neural context & Cursor FIM reranker: when active it holds the
-     * context-reranked view of the upstream mixed/Chinese candidates. */
-    "pime-neural-context",
-    /* Mixed-view plugin: in a pinyin chain it carries the Chinese list plus
-     * English suggestions, so it must win over the Chinese sources it merged.
-     * In the English chain the Chinese keys are empty and it is the only one. */
     "pime-english-translate",
-    "pime-hans-hant",
     "pime-special-candidates",
     "pime-pinyin-rank",
     "pime-rank-default",
@@ -340,8 +338,17 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     span_text(frame.workspace_value("plugin/pime-pinyin-parse/locked"), &locked,
               &locked_len);
     const bool has_composition = has_raw || locked_len > 0;
+    bool sp_active = false;
+    span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/active"),
+              &sp_active);
+    const auto is_alpha_ch = [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    };
+    const bool v_lead =
+        !sp_active && has_raw && raw_len == 1 && (raw[0] == 'v' || raw[0] == 'V');
     const bool v_mode =
-        has_composition && (raw[0] == 'v' || raw[0] == 'V');
+        !sp_active && has_raw && raw_len >= 2 &&
+        (raw[0] == 'v' || raw[0] == 'V') && !is_alpha_ch(raw[1]);
     uint64_t keycode = 0;
     frame.event.uint("keycode", &keycode);
     const bool v_operator_key =
@@ -349,7 +356,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         keycode == kKeySubtract || keycode == kKeyAdd;
 
     bool paging = false;
-    if (is_key && !(v_mode && v_operator_key)) {
+    if (is_key && !((v_mode || v_lead) && v_operator_key)) {
         if (same(action, action_len, "pagedown") ||
             same(action, action_len, "down")) {
             if (page < last_page) ++page;
@@ -394,9 +401,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     } else if (is_key && same(action, action_len, "digit")) {
         /* v-mode keeps digits literal: "v1234" is a number/expression, not a
-         * candidate selection. The digit reached the parser as text. */
+         * candidate selection. English words starting with v ("vip") allow 1-9. */
         uint64_t digit = 0;
-        if (!v_mode &&
+        if (!(v_mode || v_lead) &&
             span_uint(frame.workspace_value("plugin/pime-keymap-default/digit"),
                       &digit) &&
             digit >= 1 && digit <= 9) {

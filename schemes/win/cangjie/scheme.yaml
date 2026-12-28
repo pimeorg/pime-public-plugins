@@ -3,13 +3,13 @@ api: 1
 id: cangjie
 name: 仓颉
 description: 仓颉（桌面）
-version: 1.0.0
+version: 1.0.1
 chain: cangjie.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.4.2 }
-  - { id: pime-punctuation-zh, version: 2.3.2 }
+  - { id: pime-punctuation-zh, version: 2.3.3 }
   - { id: pime-cangjie-parse, version: 1.0.3 }
   - { id: pime-cangjie-translate, version: 1.0.2 }
   - { id: pime-rank-default, version: 1.0.2 }
   - { id: pime-clipboard, version: 2.2.3 }
-  - { id: pime-candidates-format, version: 1.7.3 }
+  - { id: pime-candidates-format, version: 1.7.4 }

@@ -1,28 +1,25 @@
-# 桌面全拼方案包（V4 精简神经主链）。由 tools/pack_schemes.py 编译成
+# 桌面全拼方案包（V4 神经流式 + PDI1 百万词库主链）。由 tools/pack_schemes.py 编译成
 # dist/schemes/pinyin/pinyin.cbor，和 scheme.yaml 里的插件副本一起组装成方案包。
-# 说明：旧规则/统计词典插件（pime-pinyin-translate / pime-pinyin-rank /
-# pime-english-translate / pime-predict-context / pime-learn-user-dict /
-# pime-dict-packs / pime-personal-merge）完整保留在 plugins/ 仓库中不删除，
-# 仅移出桌面默认主路径，由 V4 端到端神经流式引擎一站式接管。
 
 api: 1
 id: pinyin-desktop
-description: 全拼默认（桌面 · V4 神经整句引擎）
+description: 全拼默认（桌面 · V4 神经整句 + 百万词库）
 core: ">=1.0.0"
 
 plugins:
   - { id: pime-keymap-default, role: preprocess }
   - { id: pime-punctuation-zh, after: pime-keymap-default, role: preprocess }
-  # 仅保留 preedit 光标编辑与网址模式，关闭旧规则改写以免干扰英文与混拼
+  # 保留 preedit 音节分隔、光标编辑与网址模式，纠错由 V4 神经引擎统一接管
   - { id: pime-pinyin-parse, after: pime-keymap-default, role: parse,
-      settings: { auto_correct: false, tap_correct: false } }
+      settings: { auto_correct: false, tap_correct: false, segment_preedit: true } }
   - { id: pime-shape-parse, after: pime-pinyin-parse, role: parse }
   - { id: pime-special-candidates, after: pime-shape-parse, role: translate }
   - { id: pime-shortcuts, after: pime-special-candidates, role: translate }
   - { id: pime-shape-translate, after: pime-shortcuts, role: translate }
-  # V4 端到端神经主引擎（整句/混拼/混英/纠错/模糊音/光标 FIM/动态用户词库）
+  # V4 端到端神经流式引擎 + PDI1 百万词库融合 + 分层逐词选字
   - { id: pime-neural-context, after: pime-shape-translate, role: rank }
-  - { id: pime-hans-hant, after: pime-neural-context, role: translate }
+  - { id: pime-hans-hant, after: pime-neural-context, role: translate,
+      settings: { enabled: false } }
   - { id: pime-emoji-suggest, after: pime-hans-hant, role: predict }
   - { id: pime-clip-code, after: pime-emoji-suggest, role: predict }
   - { id: pime-clipboard, after: pime-clip-code, role: predict }

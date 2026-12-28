@@ -3,16 +3,12 @@
  *
  * WeaveText parity (core/weave-engine/src/convert.rs): phrase-first longest
  * match over a fixed table. The plugin takes the best candidate array earlier
- * in the chain and rewrites each candidate text, so the display, paging and
- * commit path stay unchanged.
+ * in the chain and rewrites each candidate text, so the display, paging,
+ * partial selection (`consumed`), and commit path stay unchanged.
  *
- * If nothing changes (for example the candidates are already traditional or
- * the text is not covered by the table) the plugin writes an empty array and
- * format keeps using the upstream candidates: a missing conversion never hides
- * the ordinary list.
- *
- * Workspace in: shortcuts/special/rank/translate candidates.
- * Workspace out: candidates.
+ * If disabled (`g_enabled == false`, matching manifest default) or nothing
+ * changes, the plugin writes an empty array and format keeps using the
+ * upstream candidates.
  */
 #include <pime/plugin_api.h>
 
@@ -27,8 +23,8 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 16384;
-constexpr uint32_t kMaxItems = 16;
+constexpr uint32_t kScratchBytes = 65536;
+constexpr uint32_t kMaxItems = 200;
 constexpr uint32_t kMaxText = 192;
 constexpr uint32_t kMaxTable = 16384;
 constexpr uint32_t kMaxKeyChars = 6;
@@ -38,19 +34,37 @@ alignas(8) uint8_t g_table[kMaxTable];
 
 uint32_t g_table_len = 0;
 bool g_loaded = false;
-bool g_enabled = true;
+bool g_enabled = false;
 bool g_comment = true;
-uint32_t g_max_candidates = 8;
+uint32_t g_max_candidates = 128;
 
 struct Item {
     char text[kMaxText];
     uint32_t text_len = 0;
-    char comment[16];
+    char comment[32];
     uint32_t comment_len = 0;
     char source[24];
     uint32_t source_len = 0;
     uint32_t score = 0;
+    uint32_t consumed = 0;
 };
+
+/* Keep large candidate arrays in BSS rather than WASM stack. */
+Item g_items[kMaxItems];
+Item g_source_items[kMaxItems];
+
+/* Accepts both CBOR text (major 3, WASM plugins) and bytes (major 2, Lua plugins). */
+bool span_str(Span s, const char** out, uint32_t* len) {
+    if (!s.valid() || (s.major() != 3 && s.major() != 2)) return false;
+    const uint8_t* p = s.p;
+    uint8_t major = 0;
+    uint64_t n = 0;
+    if (!read_head(&p, s.e, &major, &n)) return false;
+    if (n > static_cast<uint64_t>(s.e - p)) return false;
+    if (out) *out = reinterpret_cast<const char*>(p);
+    if (len) *len = static_cast<uint32_t>(n);
+    return true;
+}
 
 void set_text(Item* item, const char* text, uint32_t len) {
     if (len > kMaxText) len = kMaxText;
@@ -58,11 +72,14 @@ void set_text(Item* item, const char* text, uint32_t len) {
     item->text_len = len;
 }
 
-void set_comment(Item* item, const char* text) {
-    const uint32_t len = cstr_len(text);
+void set_comment_n(Item* item, const char* text, uint32_t len) {
     const uint32_t n = len < sizeof(item->comment) ? len : sizeof(item->comment);
     for (uint32_t i = 0; i < n; ++i) item->comment[i] = text[i];
     item->comment_len = n;
+}
+
+void set_comment(Item* item, const char* text) {
+    set_comment_n(item, text, cstr_len(text));
 }
 
 void set_source(Item* item, const char* text, uint32_t len) {
@@ -200,9 +217,9 @@ bool convert(const char* text, uint32_t len, char* out, uint32_t cap,
 
 void copy_best(const Frame& frame, Item* items, uint32_t* count) {
     static const char* const kSources[] = {
-        "pime-shortcuts",      "pime-special-candidates",
-        "pime-pinyin-rank",    "pime-rank-default",
-        "pime-pinyin-translate",
+        "pime-neural-context",   "pime-shortcuts",
+        "pime-special-candidates", "pime-pinyin-rank",
+        "pime-rank-default",     "pime-pinyin-translate",
     };
     for (const char* id : kSources) {
         WorkspaceKey key = full_key(id, "candidates");
@@ -213,18 +230,29 @@ void copy_best(const Frame& frame, Item* items, uint32_t* count) {
             MapView item = cursor.map();
             const char* text = nullptr;
             uint32_t text_len = 0;
-            if (!item.text("text", &text, &text_len)) continue;
+            if (!span_str(item.get("text"), &text, &text_len) || text_len == 0)
+                continue;
             Item& out = items[(*count)++];
+            out = Item{};
             set_text(&out, text, text_len);
             const char* source = nullptr;
             uint32_t source_len = 0;
-            if (item.text("source", &source, &source_len))
+            if (span_str(item.get("source"), &source, &source_len) &&
+                source_len > 0)
                 set_source(&out, source, source_len);
             else
                 set_source(&out, "dict", 4);
+            const char* comment = nullptr;
+            uint32_t comment_len = 0;
+            if (span_str(item.get("comment"), &comment, &comment_len) &&
+                comment_len > 0)
+                set_comment_n(&out, comment, comment_len);
             uint64_t score = 0;
             item.uint("score", &score);
             out.score = static_cast<uint32_t>(score);
+            uint64_t consumed = 0;
+            if (item.uint("consumed", &consumed))
+                out.consumed = static_cast<uint32_t>(consumed);
         }
         return;
     }
@@ -242,7 +270,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.array(count);
     for (uint32_t i = 0; i < count; ++i) {
         const bool has_comment = items[i].comment_len > 0;
-        w.map(has_comment ? 4 : 3);
+        const bool has_consumed = items[i].consumed > 0;
+        w.map(3 + (has_comment ? 1 : 0) + (has_consumed ? 1 : 0));
         w.key("text");
         w.text(items[i].text, items[i].text_len);
         w.key("score");
@@ -252,6 +281,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         if (has_comment) {
             w.key("comment");
             w.text(items[i].comment, items[i].comment_len);
+        }
+        if (has_consumed) {
+            w.key("consumed");
+            w.u64(items[i].consumed);
         }
     }
     w.key("handled");
@@ -267,14 +300,14 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
 extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
-    g_enabled = true;
+    g_enabled = false;
     g_comment = true;
-    g_max_candidates = 8;
+    g_max_candidates = 128;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
     if (!settings.valid) return PIME_OK;
-    bool value = true;
+    bool value = false;
     if (settings.boolean("enabled", &value)) g_enabled = value;
     if (settings.boolean("comment", &value)) g_comment = value;
     uint64_t max = 0;
@@ -290,34 +323,41 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
-    Item items[kMaxItems];
     uint32_t count = 0;
     if (g_enabled && load_table()) {
-        Item source_items[kMaxItems];
         uint32_t source_count = 0;
-        copy_best(frame, source_items, &source_count);
+        copy_best(frame, g_source_items, &source_count);
         bool any = false;
         for (uint32_t i = 0; i < source_count && count < g_max_candidates; ++i) {
-            Item converted = {};
+            Item& converted = g_items[count];
+            converted = Item{};
             uint32_t converted_len = 0;
-            if (!convert(source_items[i].text, source_items[i].text_len,
-                         converted.text, sizeof(converted.text), &converted_len)) {
-                converted_len = source_items[i].text_len;
+            const bool did_convert =
+                convert(g_source_items[i].text, g_source_items[i].text_len,
+                        converted.text, sizeof(converted.text), &converted_len);
+            if (!did_convert) {
+                converted_len = g_source_items[i].text_len;
                 for (uint32_t k = 0; k < converted_len; ++k)
-                    converted.text[k] = source_items[i].text[k];
+                    converted.text[k] = g_source_items[i].text[k];
             } else {
                 any = true;
             }
             converted.text_len = converted_len;
-            if (g_comment) set_comment(&converted, "繁体");
+            if (g_source_items[i].comment_len > 0) {
+                set_comment_n(&converted, g_source_items[i].comment,
+                              g_source_items[i].comment_len);
+            } else if (g_comment) {
+                set_comment(&converted, "繁体");
+            }
             set_source(&converted, "hans-hant", 9);
-            converted.score = source_items[i].score;
-            items[count++] = converted;
+            converted.score = g_source_items[i].score;
+            converted.consumed = g_source_items[i].consumed;
+            ++count;
         }
         if (!any) count = 0;
     }
 
-    return respond(out, cap, out_len, items, count);
+    return respond(out, cap, out_len, g_items, count);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
@@ -329,9 +369,9 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 PIME_EXPORT void pime_shutdown(void) {
     g_loaded = false;
     g_table_len = 0;
-    g_enabled = true;
+    g_enabled = false;
     g_comment = true;
-    g_max_candidates = 8;
+    g_max_candidates = 128;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

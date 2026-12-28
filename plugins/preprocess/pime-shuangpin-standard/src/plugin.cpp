@@ -3,12 +3,12 @@
  * schemes (Xiaohe, Ziranma, Microsoft, Sogou).
  *
  * State: { half: text } — the pending first key.
- * Workspace out: consumed (bool), syllable (text).
- *
- * The second key selects a final; the pair expands to the syllable spelling
- * the pinyin parser and translator already consume. Zero-initial syllables
- * follow each scheme's rule (natural double/key form, or the Microsoft/Sogou
- * `o`+key rule).
+ * Workspace out:
+ *   active       (bool) always true so downstream parse/rank distinguish Shuangpin
+ *   consumed     (bool) when this keystroke was consumed by Shuangpin
+ *   syllable     (text) completed or flushed syllable
+ *   half         (text) pending odd-keystroke key (when half != 0)
+ *   half_pinyin  (text) expanded pinyin initial for pending half (v->zh, i->ch, u->sh)
  */
 #include <pime/plugin_api.h>
 
@@ -110,12 +110,31 @@ int scheme_index(const char* name, uint32_t len) {
 }
 
 const char* initial_for(char key) {
-    switch (key) {
+    switch (lower_ascii(key)) {
         case 'v': return "zh";
         case 'i': return "ch";
         case 'u': return "sh";
         default: return nullptr;
     }
+}
+
+uint32_t half_pinyin_for(char key, char out[4]) {
+    const char low = lower_ascii(key);
+    const char* ini = initial_for(low);
+    if (ini) {
+        out[0] = ini[0];
+        out[1] = ini[1];
+        out[2] = 0;
+        return 2;
+    }
+    if (ascii_alpha(low)) {
+        out[0] = low;
+        out[1] = 0;
+        return 1;
+    }
+    out[0] = key;
+    out[1] = 0;
+    return 1;
 }
 
 bool key_is(const FinalEntry& entry, char key) {
@@ -153,13 +172,10 @@ bool compose_zero(char first, char second, char* out, uint32_t* out_len) {
                 Buffer b(out, 8);
                 b.append(fin);
                 if (!is_syllable(b.data, b.len)) continue;
-                /* Prefer the verbatim two-letter form (ai, an) and the
-                 * doubled single vowel (aa is not a syllable: keep a). */
                 *out_len = b.len;
                 return true;
             }
         }
-        /* a + a -> a */
         if (first == second) {
             out[0] = first;
             *out_len = 1;
@@ -261,16 +277,28 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
         w.map(0);
     }
     w.key("workspace");
-    if (!handled) {
-        w.map(0);
-    } else {
-        w.map(syllable ? 2 : 1);
+    const uint32_t ws_fields =
+        1u + (handled ? 1u : 0u) + ((handled && syllable) ? 1u : 0u) +
+        (half ? 2u : 0u);
+    w.map(ws_fields);
+    w.key("active");
+    w.boolean(true);
+    if (handled) {
         w.key("consumed");
         w.boolean(true);
         if (syllable) {
             w.key("syllable");
             w.text(syllable, syllable_len);
         }
+    }
+    if (half) {
+        char one[2] = {half, 0};
+        char py[4] = {};
+        const uint32_t py_len = half_pinyin_for(half, py);
+        w.key("half");
+        w.text(one, 1);
+        w.key("half_pinyin");
+        w.text(py, py_len);
     }
     w.key("handled");
     w.boolean(handled);
@@ -313,30 +341,50 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (frame.is_event("reset"))
         return respond(out, cap, out_len, 0, false, nullptr, 0);
 
+    /* Partial selection locks completed syllables from pinyin-parse; preserve half. */
+    if (frame.is_event("partial_select"))
+        return respond(out, cap, out_len, half, false, nullptr, 0);
+
     const char* action = nullptr;
     uint32_t action_len = 0;
     span_text(frame.workspace_value("plugin/pime-keymap-default/action"), &action,
               &action_len);
 
-    if (text_equal(action, action_len, "backspace")) {
+    if (text_equal(action, action_len, "backspace") ||
+        text_equal(action, action_len, "escape")) {
         if (!has_half) return respond(out, cap, out_len, 0, false, nullptr, 0);
         return respond(out, cap, out_len, 0, true, nullptr, 0);
     }
-    if (text_equal(action, action_len, "escape")) {
-        if (!has_half) return respond(out, cap, out_len, 0, false, nullptr, 0);
-        return respond(out, cap, out_len, 0, true, nullptr, 0);
+
+    /* Paging and arrow navigation keep a pending half syllable intact. */
+    if (text_equal(action, action_len, "pageup") ||
+        text_equal(action, action_len, "pagedown") ||
+        text_equal(action, action_len, "up") ||
+        text_equal(action, action_len, "down") ||
+        text_equal(action, action_len, "left") ||
+        text_equal(action, action_len, "right") ||
+        text_equal(action, action_len, "home") ||
+        text_equal(action, action_len, "end")) {
+        return respond(out, cap, out_len, half, false, nullptr, 0);
     }
 
     const char* text = nullptr;
     uint32_t text_len = 0;
     frame.event_text(&text, &text_len);
 
-    if (text_equal(action, action_len, "space") ||
-        text_equal(action, action_len, "enter") ||
-        frame.is_event("candidate")) {
+    if (text_equal(action, action_len, "enter")) {
         if (!has_half) return respond(out, cap, out_len, 0, false, nullptr, 0);
         char one[2] = {half, 0};
         return respond(out, cap, out_len, 0, true, one, 1);
+    }
+
+    if (text_equal(action, action_len, "space") ||
+        text_equal(action, action_len, "digit") ||
+        frame.is_event("candidate")) {
+        if (!has_half) return respond(out, cap, out_len, 0, false, nullptr, 0);
+        char py[4] = {};
+        const uint32_t py_len = half_pinyin_for(half, py);
+        return respond(out, cap, out_len, 0, true, py, py_len);
     }
 
     if (!has_half) {
@@ -346,8 +394,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     if (!is_compose_key(text, text_len)) {
-        char one[2] = {half, 0};
-        return respond(out, cap, out_len, 0, true, one, 1);
+        char py[4] = {};
+        const uint32_t py_len = half_pinyin_for(half, py);
+        return respond(out, cap, out_len, 0, true, py, py_len);
     }
 
     char syllable[16];
@@ -362,7 +411,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
     char half = 0;
-    const bool has_half = load_half(frame, &half);
+    load_half(frame, &half);
     return respond(out, cap, out_len, half, false, nullptr, 0);
 }
 

@@ -8,16 +8,16 @@ core: 1.0.0
 plugins:
 - id: pime-dict-packs
   version: 1.0.2
-  code_hash: sha256:0a7a8737e989967c9bc6ba2c0ded98f7b8e441666505e3ded2d03ee1fa965d62
+  code_hash: sha256:unbuilt
 - id: pime-personal-merge
   version: 1.0.2
-  code_hash: sha256:0708d706d6475509580da2c60de42ec2eb3cfc10be24406a1ad1f6d82ce51a14
+  code_hash: sha256:unbuilt
 - id: pime-model-manager
   version: 1.0.2
-  code_hash: sha256:4247edf7fa5d5b6fb58cda37fdeb9da0fd9c5722ffe657fe675de38a24965a2f
+  code_hash: sha256:unbuilt
 - id: pime-cloud-hotwords
   version: 1.0.0
-  code_hash: sha256:18e6865aacac236a6543233ec4c801fc955626072455f5eae6941649723d1dcf
+  code_hash: sha256:unbuilt
 - id: pime-translate-online
   version: 1.0.0
-  code_hash: sha256:30b67ed5c2b865a5b72b42b1b733c7bee05dd8533da8421dc9c2df45b9637356
+  code_hash: sha256:unbuilt
