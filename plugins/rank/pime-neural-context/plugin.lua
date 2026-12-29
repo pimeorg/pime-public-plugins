@@ -1,4 +1,4 @@
--- pime-neural-context 2.2.0: V4 End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.3.0: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes)
@@ -13,7 +13,7 @@
 
 local cfg = {
   enabled = true,
-  model_id = "ime-v4-mid36m",
+  model_id = "ime-v45-engram36m",
   typo_correction = true,
   en_typo = true,
   fuzzy_zh_z = false,
@@ -455,10 +455,14 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
       for i = 1, #aux do out[#out + 1] = aux[i] end
       for i = 1, #list do out[#out + 1] = list[i] end
     else
-      -- Keep natural Chinese word #1 (e.g. "今天", "现在", "时间", "明天", "单位"), place dynamic date/time/shortcut directly at #2!
+      -- Keep natural Chinese word #1, place top-1 dynamic date/time/shortcut at #2,
+      -- preserve top homophones (#2, #3 -> slots #3, #4) on Page 1, and place extra date formats after #4!
       out[#out + 1] = list[1]
-      for i = 1, #aux do out[#out + 1] = aux[i] end
-      for i = 2, #list do out[#out + 1] = list[i] end
+      out[#out + 1] = aux[1]
+      local hom_end = math.min(#list, 3)
+      for i = 2, hom_end do out[#out + 1] = list[i] end
+      for i = 2, #aux do out[#out + 1] = aux[i] end
+      for i = hom_end + 1, #list do out[#out + 1] = list[i] end
     end
     list = out
   end
