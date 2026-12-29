@@ -280,8 +280,19 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         } else if (text_is(action, action_len, "escape")) {
             len = 0;
             handled = true;
+        } else if (text_is(action, action_len, "pageup") ||
+                   text_is(action, action_len, "pagedown") ||
+                   text_is(action, action_len, "up") ||
+                   text_is(action, action_len, "down") ||
+                   text_is(action, action_len, "left") ||
+                   text_is(action, action_len, "right") ||
+                   text_is(action, action_len, "home") ||
+                   text_is(action, action_len, "end")) {
+            if (len > 0) handled = true;
         } else if (text_is(action, action_len, "space") ||
-                   text_is(action, action_len, "enter")) {
+                   text_is(action, action_len, "enter") ||
+                   text_is(action, action_len, "shift") ||
+                   (text_is(action, action_len, "digit") && len > 0)) {
             /* format commits the highlighted candidate on these keys. */
             commit_phase = true;
         } else {

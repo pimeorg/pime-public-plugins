@@ -49,25 +49,53 @@ local ROLLING_MAX_SESSIONS = 32
 
 local session_id = nil
 local is_v4_backend = false
-local can_undo = false
-local last_word = ""
 local commit_count = 0
 local page_size = 5
-local page_idx = 0
 
 local rolling = {}
 local rolling_count = 0
 
--- Screen cache for exact 0 ms screen-to-commit consistency
-local cache_raw = ""
-local cache_before = ""
-local cache_after = ""
-local cache_dom = "im"
-local cache_opts = 0
-local cache_ranked = nil
-local cache_preedit = ""
-local idle_preds = nil
+-- Per-session screen cache, paging, and personalization undo state so background
+-- window focus/reset events never clobber the active window's composition state.
+local sessions = {}
+local sessions_count = 0
 
+local function get_session(sid, now)
+  local st = sessions[sid]
+  if st then
+    st.ts = now
+    return st
+  end
+  if sessions_count >= ROLLING_MAX_SESSIONS then
+    local oldest_k, oldest_ts = nil, nil
+    for k, v in pairs(sessions) do
+      if oldest_ts == nil or v.ts < oldest_ts then
+        oldest_k, oldest_ts = k, v.ts
+      end
+    end
+    if oldest_k ~= nil then
+      sessions[oldest_k] = nil
+      sessions_count = math.max(0, sessions_count - 1)
+    end
+  end
+  sessions_count = sessions_count + 1
+  st = {
+    cache_raw = "",
+    cache_before = "",
+    cache_after = "",
+    cache_dom = "im",
+    cache_opts = 0,
+    cache_ranked = nil,
+    cache_preedit = "",
+    page_idx = 0,
+    can_undo = false,
+    last_word = "",
+    idle_preds = nil,
+    ts = now,
+  }
+  sessions[sid] = st
+  return st
+end
 local function empty()
   return { state = {}, handled = false, commands = {} }
 end
@@ -235,13 +263,14 @@ local function detect_domain(ctx)
   return "im"
 end
 
-local function clear_cache()
-  cache_raw = ""
-  cache_before = ""
-  cache_after = ""
-  cache_ranked = nil
-  cache_preedit = ""
-  page_idx = 0
+local function clear_cache(st)
+  if not st then return end
+  st.cache_raw = ""
+  st.cache_before = ""
+  st.cache_after = ""
+  st.cache_ranked = nil
+  st.cache_preedit = ""
+  st.page_idx = 0
 end
 
 local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
@@ -306,11 +335,12 @@ local function sync_store_user_dict(clear_first)
   last_usr_ver = pime.store.get("usr_ver") or ""
 end
 
-local function observe_commit(keys_str, word, before, after, dom, is_typo)
+local function observe_commit(st, keys_str, word, before, after, dom, is_typo)
   if not session_id or not cfg.enable_personalization then return end
   if type(word) ~= "string" or #word == 0 then return end
   local clean_k = (keys_str or ""):gsub("[^A-Za-z0-9]", "")
   local n_chars = count_utf8_chars(word)
+  local prev_w = st and st.last_word or ""
   -- Guard user_dict against raw typo spellings and overly long full-sentence keys
   if not is_typo and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
     pime.ml.run(session_id, {
@@ -319,18 +349,18 @@ local function observe_commit(keys_str, word, before, after, dom, is_typo)
       before = before or "",
       after = after or "",
       committed = word,
-      prev_word = last_word,
+      prev_word = prev_w,
       domain = dom or "im",
     })
-    can_undo = true
+    if st then st.can_undo = true end
     commit_count = commit_count + 1
     if commit_count == 1 or (commit_count % 4 == 0) then
       flush_profile()
     end
   else
-    can_undo = false
+    if st then st.can_undo = false end
   end
-  last_word = word
+  if st then st.last_word = word end
 end
 
 local init_attempted = false
@@ -371,7 +401,7 @@ local function normalize_consumed(c_val, full_len, shuangpin_base)
   return c
 end
 
-local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_items, special_items, shortcut_items)
+local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_items, special_items, shortcut_items, typed_ascii)
   local full_len = #input_raw
   local seen = {}
   for i = 1, #list do seen[list[i].text] = true end
@@ -483,6 +513,15 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
   end
 
   -- 4. Always provide exact ASCII literal fallback so OOV identifiers/acronyms are always committable
+  if type(typed_ascii) == "string" and #typed_ascii >= 1 and is_pure_ascii_word(typed_ascii) and not seen[typed_ascii] then
+    seen[typed_ascii] = true
+    list[#list + 1] = {
+      text = typed_ascii,
+      consumed = full_len,
+      score = (#list == 0) and 5000 or 2,
+      comment = "",
+    }
+  end
   if is_pure_ascii_word(input_raw) and #input_raw >= 1 and not seen[input_raw] then
     seen[input_raw] = true
     list[#list + 1] = {
@@ -540,7 +579,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     return list, input_raw
   end
 
-  -- 2. Lowercase prefix + internal uppercase tail (e.g. "iPhone", "woyongiPhone", "chatGPT", "macOS", "fanganA")
+  -- 2. Lowercase prefix + internal uppercase tail (e.g. "iPhone", "woyongiPhone", "zuoPPT", "yongAI", "chatGPT", "macOS", "fanganA")
   local low_pref, up_suf = input_raw:match("^([a-z']+)([A-Z][A-Za-z0-9_%-%.]*)$")
   if low_pref and up_suf then
     -- 2a. Pure i/e-prefixed brand ("iPhone", "iPad", "iOS", "iCloud", "eBay") -> literal brand #1!
@@ -559,11 +598,42 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
       tail_suf = "i" .. up_suf
     end
 
+    local fim_after = (cfg.enable_fim and #tail_suf > 0) and (tail_suf .. after) or after
+    local res = pime.ml.run(session_id, {
+      op = "decode",
+      keys = cn_pref,
+      before = before,
+      after = fim_after,
+      domain = dom,
+      beam_width = bw,
+      top_k = math.min(24, max_c),
+      temperature = temp,
+      opt_flags = opts,
+      use_user = use_u,
+    })
+
+    local pref_is_en = false
+    if type(res) == "table" and type(res.items) == "table" then
+      if res.items[1] and res.items[1].is_english == true then
+        pref_is_en = true
+      else
+        for i = 1, math.min(5, #res.items) do
+          local it = res.items[i]
+          if type(it) == "table" and it.is_english == true and
+             type(it.text) == "string" and it.text:lower() == cn_pref then
+            pref_is_en = true
+            break
+          end
+        end
+      end
+    end
+
     local list = {}
     local seen = {}
-    -- If whole input_raw is a pure CamelCase ASCII identifier (e.g. "chatGPT", "macOS", "openAI", "typeScript"),
-    -- offer the exact typed CamelCase token FIRST before Chinese+suffix interpretations!
-    local camel_word = (#cn_pref <= 5 and not cn_pref:find("'", 1, true) and #tail_suf >= 2)
+    -- Only promote raw CamelCase ("chatGPT", "macOS", "openAI", "typeScript", "gitHub") ahead of
+    -- Chinese+suffix when `cn_pref` itself is an English token (`pref_is_en`), so
+    -- mixed Chinese+acronym inputs ("zuoPPT" -> "做PPT", "yongAI" -> "用AI", "wodePPT" -> "我的PPT") win #1!
+    local camel_word = (#cn_pref <= 6 and not cn_pref:find("'", 1, true) and #tail_suf >= 2 and pref_is_en)
     if camel_word then
       seen[input_raw] = true
       list[#list + 1] = {
@@ -575,18 +645,6 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
       }
     end
 
-    local res = pime.ml.run(session_id, {
-      op = "decode",
-      keys = cn_pref,
-      before = before,
-      after = after,
-      domain = dom,
-      beam_width = bw,
-      top_k = math.min(24, max_c),
-      temperature = temp,
-      opt_flags = opts,
-      use_user = use_u,
-    })
     if type(res) == "table" and type(res.items) == "table" then
       for i = 1, #res.items do
         local it = res.items[i]
@@ -697,6 +755,7 @@ function pime.process(input)
   local ctx = input.context or {}
   local sid = tonumber(input.session) or 0
   local now = now_ms()
+  local st = get_session(sid, now)
 
   local dom = detect_domain(ctx)
   if type(ctx.page_size) == "number" and ctx.page_size >= 1 and ctx.page_size <= 9 then
@@ -704,14 +763,16 @@ function pime.process(input)
   end
 
   if ev_type == "focus" then
-    clear_cache()
-    clear_rolling(sid)
-    idle_preds = nil
+    clear_cache(st)
+    if ev.focused == false then
+      clear_rolling(sid)
+    end
+    st.idle_preds = nil
     return out
   end
   if ev_type == "reset" then
-    clear_cache()
-    idle_preds = nil
+    clear_cache(st)
+    st.idle_preds = nil
     return out
   end
 
@@ -722,7 +783,7 @@ function pime.process(input)
     host_before = ev.before or host_before
     host_after = (cfg.enable_fim and (ev.after or host_after)) or ""
     if host_before == "\n" or host_before:match("[\r\n]%s*$") then
-      clear_cache()
+      clear_cache(st)
       clear_rolling(sid)
       return out
     end
@@ -759,6 +820,7 @@ function pime.process(input)
   local action = ws["plugin/pime-keymap-default/action"] or ""
   local raw = ws["plugin/pime-pinyin-parse/raw"] or ""
   local orig_input = ws["plugin/pime-pinyin-parse/input"] or ""
+  local typed_raw = ws["plugin/pime-pinyin-parse/typed"] or ""
   local sp_pending = ws["plugin/pime-pinyin-parse/shuangpin_pending"] == true
   local sp_base_val = ws["plugin/pime-pinyin-parse/shuangpin_base_len"]
   local sp_base = (sp_base_val ~= nil) and tonumber((sp_base_val)) or nil
@@ -768,8 +830,8 @@ function pime.process(input)
 
   -- 1. Escape cancels composition or hides idle prediction strip
   if ev_type == "key" and action == "escape" then
-    clear_cache()
-    idle_preds = nil
+    clear_cache(st)
+    st.idle_preds = nil
     if #input_raw == 0 and #locked == 0 then
       clear_rolling(sid)
       out.commands = { { type = "hide_candidates" } }
@@ -778,41 +840,41 @@ function pime.process(input)
   end
 
   -- 1b. Clicking an idle cursor-prediction candidate commits it via pime-candidates-format
-  if ev_type == "candidate" and #input_raw == 0 and #locked == 0 and idle_preds and #idle_preds > 0 then
-    out.workspace = { candidates = idle_preds }
+  if ev_type == "candidate" and #input_raw == 0 and #locked == 0 and st.idle_preds and #st.idle_preds > 0 then
+    out.workspace = { candidates = st.idle_preds }
     local idx = (type(ev.index) == "number") and (ev.index + 1) or nil
-    if idx and idle_preds[idx] and type(idle_preds[idx].text) == "string" and #idle_preds[idx].text > 0 then
+    if idx and st.idle_preds[idx] and type(st.idle_preds[idx].text) == "string" and #st.idle_preds[idx].text > 0 then
       local base = (#before > 0) and before or ""
-      set_rolling(sid, base .. idle_preds[idx].text, now)
+      set_rolling(sid, base .. st.idle_preds[idx].text, now)
     end
-    idle_preds = nil
+    st.idle_preds = nil
     return out
   end
 
   -- 2. Idle keys: Backspace undo, Enter/nav clear, punctuation tracking
   if ev_type == "key" and #input_raw == 0 and #locked == 0 then
     if action == "backspace" then
-      clear_cache()
+      clear_cache(st)
       local r = rolling[sid]
       if r and #r.text > 0 then
-        if can_undo and #last_word > 0 and #r.text >= #last_word and
-           r.text:sub(-#last_word) == last_word then
-          set_rolling(sid, r.text:sub(1, #r.text - #last_word), now)
+        if st.can_undo and #st.last_word > 0 and #r.text >= #st.last_word and
+           r.text:sub(-#st.last_word) == st.last_word then
+          set_rolling(sid, r.text:sub(1, #r.text - #st.last_word), now)
         else
           set_rolling(sid, trim_last_utf8_char(r.text), now)
         end
       end
-      if can_undo and cfg.enable_personalization then
+      if st.can_undo and cfg.enable_personalization then
         pime.ml.run(session_id, { op = "undo" })
-        can_undo = false
-        last_word = ""
+        st.can_undo = false
+        st.last_word = ""
         flush_profile()
       end
       return out
     elseif action == "enter" or action == "left" or action == "right" or
            action == "up" or action == "down" or action == "home" or
            action == "end" or action == "pageup" or action == "pagedown" then
-      clear_cache()
+      clear_cache(st)
       clear_rolling(sid)
       return out
     elseif type(ev.text) == "string" and #ev.text > 0 then
@@ -833,11 +895,11 @@ function pime.process(input)
   local shape_mode = (not sp_active) and (ws["plugin/pime-shape-parse/mode"] or "") or ""
   local shape_items = (not sp_active) and ws["plugin/pime-shape-translate/candidates"] or nil
   if shape_mode == "glyph" and type(shape_items) == "table" and #shape_items > 0 then
-    clear_cache()
+    clear_cache(st)
     return out
   end
   if not sp_active and is_v_calc_input(input_raw) then
-    clear_cache()
+    clear_cache(st)
     return out
   end
 
@@ -845,43 +907,47 @@ function pime.process(input)
   local is_paging = false
   if ev_type == "key" and #input_raw > 0 then
     local last_p = 0
-    if cache_ranked and #cache_ranked > 0 then
-      last_p = math.max(0, math.floor((#cache_ranked - 1) / math.max(1, page_size)))
+    if st.cache_ranked and #st.cache_ranked > 0 then
+      last_p = math.max(0, math.floor((#st.cache_ranked - 1) / math.max(1, page_size)))
     end
     if action == "pagedown" or action == "down" then
-      if page_idx < last_p then page_idx = page_idx + 1 end
+      if st.page_idx < last_p then st.page_idx = st.page_idx + 1 end
       is_paging = true
     elseif action == "pageup" or action == "up" then
-      if page_idx > 0 then page_idx = page_idx - 1 end
+      if st.page_idx > 0 then st.page_idx = st.page_idx - 1 end
       is_paging = true
     elseif action == "home" then
-      page_idx = 0
+      st.page_idx = 0
       is_paging = true
     elseif action == "end" then
-      page_idx = last_p
+      st.page_idx = last_p
       is_paging = true
     end
   end
 
   -- 5. Active Composition: V4 Standalone End-to-End Streaming Neural + Lexicon Decoder
   if is_v4_backend and (#input_raw > 0 or #locked > 0) then
-    idle_preds = nil
+    st.idle_preds = nil
     if cfg.enable_personalization and pime.store then
       local cur_ver = pime.store.get("usr_ver") or ""
       if cur_ver ~= last_usr_ver then
         sync_store_user_dict(true)
-        clear_cache()
+        for _, sst in pairs(sessions) do clear_cache(sst) end
       end
     end
 
     local commit_slot = nil
     if ev_type == "key" and action == "space" then
-      commit_slot = page_idx * page_size + 1
+      if type(ev.selected_index) == "number" and ev.selected_index >= 0 then
+        commit_slot = math.floor(ev.selected_index) + 1
+      else
+        commit_slot = st.page_idx * page_size + 1
+      end
     elseif ev_type == "key" and action == "digit" then
       local d_val = ws["plugin/pime-keymap-default/digit"]
       local d = (d_val ~= nil) and tonumber((d_val)) or nil
       if d and d >= 1 and d <= 9 then
-        commit_slot = page_idx * page_size + d
+        commit_slot = st.page_idx * page_size + d
       end
     elseif ev_type == "candidate" and type(ev.index) == "number" then
       commit_slot = ev.index + 1
@@ -892,38 +958,38 @@ function pime.process(input)
     local opts = compute_opt_flags()
     local ranked = nil
     local seg_preedit = nil
-    if cache_ranked and cache_raw == input_raw and cache_before == eff_before and
-       cache_after == after and cache_dom == dom and cache_opts == opts and
+    if st.cache_ranked and st.cache_raw == input_raw and st.cache_before == eff_before and
+       st.cache_after == after and st.cache_dom == dom and st.cache_opts == opts and
        ev_type ~= "partial_select" and
        (commit_slot ~= nil or is_paging or ev_type == "key") then
-      ranked = cache_ranked
-      seg_preedit = cache_preedit
+      ranked = st.cache_ranked
+      seg_preedit = st.cache_preedit
     end
 
     if not ranked and #input_raw > 0 then
       local base_list, v4_pre = decode_v4_candidates(input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil)
       local special_items = ws["plugin/pime-special-candidates/candidates"]
       local shortcut_items = ws["plugin/pime-shortcuts/candidates"]
-      ranked = merge_auxiliary_candidates(base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items)
+      ranked = merge_auxiliary_candidates(base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items, sp_active and typed_raw or nil)
       seg_preedit = v4_pre or input_raw
       -- Keep u-mode radical decomposition codes ("umumu" -> 林(拆字)) compact without "'"
-      if shape_mode == "u" and ranked and ranked[1] and
+      if (shape_mode == "shape" or shape_mode == "u") and ranked and ranked[1] and
          (ranked[1].comment == "拆字" or ranked[1].comment == "笔画") then
         seg_preedit = input_raw
       end
       if not is_paging and commit_slot == nil then
-        page_idx = 0
+        st.page_idx = 0
       end
       if ranked and #ranked > 0 then
-        cache_raw = input_raw
-        cache_before = eff_before
-        cache_after = after
-        cache_dom = dom
-        cache_opts = opts
-        cache_ranked = ranked
-        cache_preedit = seg_preedit
+        st.cache_raw = input_raw
+        st.cache_before = eff_before
+        st.cache_after = after
+        st.cache_dom = dom
+        st.cache_opts = opts
+        st.cache_ranked = ranked
+        st.cache_preedit = seg_preedit
       else
-        clear_cache()
+        clear_cache(st)
       end
     end
 
@@ -932,7 +998,7 @@ function pime.process(input)
     end
     local want_seg_preedit = (ws["plugin/pime-pinyin-parse/segment_preedit"] == true)
     if want_seg_preedit and commit_slot == nil and #input_raw > 0 and
-       not (ev_type == "key" and (action == "enter" or action == "escape")) and
+       not (ev_type == "key" and (action == "enter" or action == "escape" or action == "shift")) and
        type(seg_preedit) == "string" and #seg_preedit > 0 then
       local cur_val = ws["plugin/pime-pinyin-parse/cursor"]
       local raw_cur = (cur_val ~= nil) and tonumber((cur_val)) or #input_raw
@@ -945,22 +1011,27 @@ function pime.process(input)
         },
       }
     end
-    -- Observe ONLY full final commits (never partial-selection locks, which pime-core replays as `partial_select`!)
-    if commit_slot ~= nil and ranked and ranked[commit_slot] then
+    if commit_slot ~= nil and ranked then
+      if commit_slot > #ranked then commit_slot = 1 end
       local picked = ranked[commit_slot]
+      -- On punctuation precommit, pime-candidates-format falls back to slot #1 if the highlighted item is partial
+      if ev.precommit == true and type(picked) == "table" and (tonumber(picked.consumed) or #input_raw) < #input_raw and ranked[1] then
+        picked = ranked[1]
+      end
+      -- Observe ONLY full final commits (never partial-selection locks, which pime-core replays as `partial_select`!)
       if type(picked) == "table" and type(picked.text) == "string" and #picked.text > 0 then
         local p_cons = tonumber(picked.consumed) or #input_raw
-        if p_cons >= #input_raw or #input_raw == 0 then
+        if p_cons >= #input_raw or #input_raw == 0 or ev.precommit == true then
           local full_word = (#locked > 0) and (locked .. picked.text) or picked.text
           local full_keys = (#locked_raw > 0) and (locked_raw .. input_raw) or input_raw
-          observe_commit(full_keys, full_word, before, after, dom, picked.is_typo)
+          observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo)
           local base = (#before > 0) and before or ""
           set_rolling(sid, base .. full_word, now)
-          clear_cache()
+          clear_cache(st)
         end
       end
-    elseif ev_type == "key" and action == "enter" then
-      clear_cache()
+    elseif ev_type == "key" and (action == "enter" or action == "shift") then
+      clear_cache(st)
       clear_rolling(sid)
     end
     return out
@@ -969,7 +1040,7 @@ function pime.process(input)
   -- 6. Idle surrounding update -> arbitrary-position Cursor FIM / next-word association
   if cfg.predict_enabled and #input_raw == 0 and #locked == 0 and ev_type == "surrounding" then
     if #before == 0 and #after == 0 then
-      idle_preds = nil
+      st.idle_preds = nil
       return out
     end
     local res = pime.ml.run(session_id, {
@@ -1001,14 +1072,14 @@ function pime.process(input)
         end
       end
       if #items > 0 then
-        idle_preds = items
+        st.idle_preds = items
         out.workspace = { candidates = items, ghost = res.ghost or "" }
         out.commands = { { type = "show_candidates", items = cmd_items } }
       else
-        idle_preds = nil
+        st.idle_preds = nil
       end
     else
-      idle_preds = nil
+      st.idle_preds = nil
     end
   end
 

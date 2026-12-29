@@ -182,7 +182,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool ascii_nav_collision =
         has_printable &&
         ((keycode >= kKeyPageUp && keycode <= kKeyDown) ||
-         keycode == kKeyDelete);
+         keycode == kKeyDelete ||
+         (keycode == kKeyAdd && text[0] != '+') ||
+         (keycode == kKeySubtract && text[0] != '-'));
 
     const bool shifted = (modifiers & kModShift) != 0;
     const char* mapped =
@@ -191,11 +193,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!mapped && g_candidate_keys && !ascii_nav_collision)
         mapped = candidate_action_for(keycode, shifted);
     int digit = -1;
-    if (!mapped && !shifted && g_number_selects && keycode >= kKeyDigitFirst &&
-        keycode <= kKeyDigitLast &&
-        (!has_printable || (text[0] >= '0' && text[0] <= '9'))) {
-        mapped = "digit";
-        digit = static_cast<int>(keycode - kKeyDigitFirst);
+    /* Only 1..9 select candidate slots; '0' is never a candidate label and must
+     * not trigger digit-selection commit_phase in parse plugins. */
+    if (!mapped && !shifted && g_number_selects) {
+        if (keycode > kKeyDigitFirst && keycode <= kKeyDigitLast &&
+            (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
+            mapped = "digit";
+            digit = static_cast<int>(keycode - kKeyDigitFirst);
+        } else if (keycode >= 97 && keycode <= 105 &&
+                   (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
+            mapped = "digit";
+            digit = static_cast<int>(keycode - 97) + 1;
+        }
     }
     return respond(out, cap, out_len, mapped, digit);
 }

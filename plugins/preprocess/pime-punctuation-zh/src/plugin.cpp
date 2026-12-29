@@ -29,7 +29,7 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 4096;
+constexpr uint32_t kScratchBytes = 16384;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
@@ -200,6 +200,22 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
+    bool sp_consumed = false;
+    if (span_bool(
+            frame.workspace_value("plugin/pime-shuangpin-standard/consumed"),
+            &sp_consumed) &&
+        sp_consumed) {
+        MapView st = MapView::of(frame.root.get("state"));
+        bool qo = false, sqo = false;
+        const bool hq = st.valid && st.boolean("quote_open", &qo);
+        const bool hsq = st.valid && st.boolean("squote_open", &sqo);
+        return respond(out, cap, out_len, qo, hq, sqo, hsq, nullptr, 0, false);
+    }
+    const char* sp_keys = nullptr;
+    uint32_t sp_keys_len = 0;
+    span_text(frame.workspace_value("plugin/pime-shuangpin-standard/keys"),
+              &sp_keys, &sp_keys_len);
+
     /* A mark typed while a preedit is active must first commit that preedit:
      * ask the core to replay the key after a synthetic Space commit. */
     {
@@ -225,10 +241,15 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             const bool alnum = (c >= 'a' && c <= 'z') ||
                                (c >= 'A' && c <= 'Z') ||
                                (c >= '0' && c <= '9');
-            const bool excluded =
-                c == '\'' ||
-                (c == '.' && comp_len > 0 && is_url_dot_prefix(comp, comp_len)) ||
-                (c == ':' && comp_len > 0 && is_scheme(comp, comp_len));
+            const bool url_dot =
+                c == '.' &&
+                ((comp_len > 0 && is_url_dot_prefix(comp, comp_len)) ||
+                 (sp_keys_len > 0 && is_url_dot_prefix(sp_keys, sp_keys_len)));
+            const bool url_colon =
+                c == ':' &&
+                ((comp_len > 0 && is_scheme(comp, comp_len)) ||
+                 (sp_keys_len > 0 && is_scheme(sp_keys, sp_keys_len)));
+            const bool excluded = c == '\'' || url_dot || url_colon;
             bool v_operator = false;
             if (is_v_calc_composition(comp, comp_len)) {
                 switch (c) {
@@ -313,10 +334,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     if (composing_body) {
         if (input == '\'' ||
-            (input == '.' && is_url_dot_prefix(composition, composition_len)))
+            (input == '.' &&
+             (is_url_dot_prefix(composition, composition_len) ||
+              (sp_keys_len > 0 && is_url_dot_prefix(sp_keys, sp_keys_len)))))
             return respond(out, cap, out_len, quote_open, has_quote,
                            squote_open, has_squote, nullptr, 0, false);
-        if (input == ':' && is_scheme(composition, composition_len))
+        if (input == ':' &&
+            (is_scheme(composition, composition_len) ||
+             (sp_keys_len > 0 && is_scheme(sp_keys, sp_keys_len))))
             return respond(out, cap, out_len, quote_open, has_quote,
                            squote_open, has_squote, nullptr, 0, false);
         if (is_v_calc_composition(composition, composition_len)) {
@@ -353,7 +378,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     };
 
     if (input == '"' || input == '\'') {
-        if (!g_chinese_quotes || !full_width())
+        const bool closing_open_quote =
+            (input == '"' && quote_open) || (input == '\'' && squote_open);
+        const bool allow_close =
+            closing_open_quote &&
+            (g_mode == kFull ||
+             punct::decide(input, before, before_len, after, after_len) !=
+                 punct::kHalf);
+        if (!g_chinese_quotes || (!full_width() && !allow_close))
             return respond(out, cap, out_len, quote_open, has_quote,
                            squote_open, has_squote, nullptr, 0, false);
         if (input == '"') {

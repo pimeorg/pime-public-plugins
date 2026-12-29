@@ -1,6 +1,6 @@
 description: 通用重排：按分数降序、过滤低分、截断
 id: pime-rank-default
-version: 1.0.2
+version: 1.0.3
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -20,10 +20,10 @@ limits:
   time_ms: 5
   state_kb: 32
   workspace_kb: 128
-  candidates_max: 32
+  candidates_max: 64
   scratch_bytes: 16384
   max_frame_bytes: 65536
 budget: { sync_us: 50, async_ms: 20 }
 settings:
   - { key: min_score, type: int, default: 0, min: 0, max: 1000000 }
-  - { key: max_candidates, type: int, default: 16, min: 1, max: 32 }
+  - { key: max_candidates, type: int, default: 32, min: 1, max: 64 }

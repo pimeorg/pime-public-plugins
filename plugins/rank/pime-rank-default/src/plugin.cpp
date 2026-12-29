@@ -13,11 +13,11 @@ using namespace pimeplug;
 namespace {
 
 constexpr uint32_t kScratchBytes = 16384;
-constexpr uint32_t kMaxCandidates = 32;
+constexpr uint32_t kMaxCandidates = 64;
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
 uint32_t g_min_score = 0;
-uint32_t g_max_candidates = 16;
+uint32_t g_max_candidates = 32;
 
 struct Candidate {
     const char* text;
@@ -25,6 +25,9 @@ struct Candidate {
     uint32_t score;
     const char* source;
     uint32_t source_len;
+    const char* comment;
+    uint32_t comment_len;
+    uint32_t consumed;
 };
 
 const char* const kSources[] = {"pime-pinyin-translate", "pime-wubi-translate",
@@ -47,6 +50,11 @@ uint32_t read_candidates(const Frame& frame, Candidate* out) {
             if (score < g_min_score) continue;
             candidate.score = static_cast<uint32_t>(score);
             item.text("source", &candidate.source, &candidate.source_len);
+            if (!item.text("comment", &candidate.comment, &candidate.comment_len))
+                item.text("pinyin", &candidate.comment, &candidate.comment_len);
+            uint64_t cons = 0;
+            if (item.uint("consumed", &cons))
+                candidate.consumed = static_cast<uint32_t>(cons);
             out[count++] = candidate;
         }
         return count;
@@ -77,7 +85,11 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.key("candidates");
     w.array(count);
     for (uint32_t i = 0; i < count; ++i) {
-        w.map(list[i].source ? 3 : 2);
+        const uint32_t fields =
+            2u + (list[i].source ? 1u : 0u) +
+            ((list[i].comment && list[i].comment_len > 0) ? 1u : 0u) +
+            (list[i].consumed > 0 ? 1u : 0u);
+        w.map(fields);
         w.key("text");
         w.text(list[i].text, list[i].len);
         w.key("score");
@@ -85,6 +97,14 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         if (list[i].source) {
             w.key("source");
             w.text(list[i].source, list[i].source_len);
+        }
+        if (list[i].comment && list[i].comment_len > 0) {
+            w.key("comment");
+            w.text(list[i].comment, list[i].comment_len);
+        }
+        if (list[i].consumed > 0) {
+            w.key("consumed");
+            w.u64(list[i].consumed);
         }
     }
     w.key("handled");
@@ -101,7 +121,7 @@ extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_min_score = 0;
-    g_max_candidates = 16;
+    g_max_candidates = 32;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -109,7 +129,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     uint64_t value = 0;
     if (settings.uint("min_score", &value) && value <= 1000000)
         g_min_score = static_cast<uint32_t>(value);
-    if (settings.uint("max_candidates", &value) && value >= 1 && value <= 32)
+    if (settings.uint("max_candidates", &value) && value >= 1 && value <= kMaxCandidates)
         g_max_candidates = static_cast<uint32_t>(value);
     return PIME_OK;
 }
@@ -135,7 +155,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 
 PIME_EXPORT void pime_shutdown(void) {
     g_min_score = 0;
-    g_max_candidates = 16;
+    g_max_candidates = 32;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

@@ -7,20 +7,20 @@ chain: standard
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.2
-  code_hash: sha256:unbuilt
+  version: 1.4.4
+  code_hash: sha256:c812aaa176d4f097f61b2aecd99f72f150c6c88264ec168cfdc4608177926f51
 - id: pime-cangjie-parse
-  version: 1.0.3
-  code_hash: sha256:unbuilt
+  version: 1.0.4
+  code_hash: sha256:b8da92eb9dd98a286659d8472e105a0340f3ac3f6985321aac8629b208bd433d
 - id: pime-cangjie-translate
   version: 1.0.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:b5031fd0663d3e00b14298f14d25d54478a4daea9ca490867ca6c12d5c8f13d8
 - id: pime-rank-default
-  version: 1.0.2
-  code_hash: sha256:unbuilt
+  version: 1.0.3
+  code_hash: sha256:b89ff766f6f368a1510a7984b61f44a531aed6fa4bcd5aeaeb84d1147ec75050
 - id: pime-candidates-format
-  version: 1.7.4
-  code_hash: sha256:unbuilt
+  version: 1.7.5
+  code_hash: sha256:8071af7ce37001d45bc07ad16221e0487fc573f1ed6e02a1a2adddc7ebd54b61
 - id: pime-learn-frequency
   version: 1.0.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

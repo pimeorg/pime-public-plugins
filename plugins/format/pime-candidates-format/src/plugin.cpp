@@ -333,6 +333,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const char* raw = nullptr;
     uint32_t raw_len = 0;
     const bool has_raw = raw_text(frame, &raw, &raw_len) && raw_len > 0;
+    const char* typed = nullptr;
+    uint32_t typed_len = 0;
+    const bool has_typed =
+        span_text(frame.workspace_value("plugin/pime-pinyin-parse/typed"),
+                  &typed, &typed_len) &&
+        typed_len > 0;
     const char* locked = nullptr;
     uint32_t locked_len = 0;
     span_text(frame.workspace_value("plugin/pime-pinyin-parse/locked"), &locked,
@@ -380,12 +386,24 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if ((is_key && !paging && !is_arrow) || is_text || is_partial_select)
         reply.page = 0;
 
+    bool is_precommit = false;
+    frame.event.boolean("precommit", &is_precommit);
+    uint64_t host_selected = 0;
+    const bool has_host_selected =
+        frame.event.uint("selected_index", &host_selected);
+
     bool commit = false;
     bool raw_fallback = false;
     uint64_t index = 0;
     if (is_key && same(action, action_len, "space")) {
+        index = has_host_selected
+                    ? host_selected
+                    : static_cast<uint64_t>(page) * page_size;
+        if (index >= total) index = 0;
         commit = total > 0;
         raw_fallback = !commit;
+    } else if (is_key && same(action, action_len, "shift")) {
+        raw_fallback = true;
     } else if (is_key && same(action, action_len, "enter")) {
         if (g_enter_action == kEnterClear) {
             reply.handled = has_composition || total > 0;
@@ -394,6 +412,10 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             return respond(out, cap, out_len, reply);
         }
         if (g_enter_action == kEnterCandidate) {
+            index = has_host_selected
+                        ? host_selected
+                        : static_cast<uint64_t>(page) * page_size;
+            if (index >= total) index = 0;
             commit = total > 0;
             raw_fallback = !commit && g_commit_on_enter;
         } else {
@@ -429,6 +451,24 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         uint64_t consumed = 0;
         picked_item.uint("consumed", &consumed);
         if (consumed > 0 && has_raw && consumed < raw_len) {
+            /* Punctuation precommit must flush the entire active composition in
+             * one step rather than leaving a partial tail uncommitted. */
+            if (is_precommit && index != 0 && candidates.count > 0) {
+                MapView top_item = MapView::of(candidates.at(0));
+                const char* top_text = nullptr;
+                uint32_t top_len = 0;
+                uint64_t top_cons = 0;
+                top_item.uint("consumed", &top_cons);
+                if (top_item.valid &&
+                    span_str(top_item.get("text"), &top_text, &top_len) &&
+                    (top_cons == 0 || top_cons >= raw_len)) {
+                    text = top_text;
+                    text_len = top_len;
+                    consumed = top_cons;
+                }
+            }
+        }
+        if (consumed > 0 && has_raw && consumed < raw_len && !is_precommit) {
             reply.handled = true;
             reply.command = 5;
             reply.committed = text;
@@ -454,21 +494,28 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     /* Raw commit: the composition is already the text the user wants (for
-     * example an English word the dictionaries did not cover). */
-    if (raw_fallback && g_commit_raw && has_composition) {
+     * example an English word typed in Quanpin or Shuangpin). Prefer the exact
+     * typed keystrokes (`typed`) when present so Shuangpin Enter/Shift commits
+     * "vscode" rather than expanded Quanpin "zhongcuode". */
+    const char* raw_commit = has_typed ? typed : raw;
+    const uint32_t raw_commit_len = has_typed ? typed_len : raw_len;
+    const bool has_raw_commit = has_typed || has_raw;
+    if (raw_fallback && (g_commit_raw || same(action, action_len, "shift")) &&
+        has_composition) {
         reply.handled = true;
         reply.command = 3;
-        if (locked_len > 0 && locked_len + raw_len <= sizeof(combined)) {
+        if (locked_len > 0 && locked_len + raw_commit_len <= sizeof(combined)) {
             uint32_t n = 0;
             for (uint32_t i = 0; i < locked_len; ++i) combined[n++] = locked[i];
-            if (has_raw) {
-                for (uint32_t i = 0; i < raw_len; ++i) combined[n++] = raw[i];
+            if (has_raw_commit) {
+                for (uint32_t i = 0; i < raw_commit_len; ++i)
+                    combined[n++] = raw_commit[i];
             }
             reply.committed = combined;
             reply.committed_len = n;
         } else {
-            reply.committed = has_raw ? raw : locked;
-            reply.committed_len = has_raw ? raw_len : locked_len;
+            reply.committed = has_raw_commit ? raw_commit : locked;
+            reply.committed_len = has_raw_commit ? raw_commit_len : locked_len;
         }
         reply.page = 0;
         return respond(out, cap, out_len, reply);

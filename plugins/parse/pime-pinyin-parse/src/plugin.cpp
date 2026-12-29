@@ -1195,6 +1195,16 @@ constexpr uint32_t kMaxLockedText = 192;
 constexpr uint32_t kMaxLockedRaw = kMaxBuffer;
 constexpr uint32_t kMaxLockedSegs = 16;
 
+constexpr uint32_t kMaxSpUnits = 48;
+
+struct SpUnits {
+    char typed[kMaxBuffer];
+    uint32_t typed_len = 0;
+    uint8_t plen[kMaxSpUnits];
+    uint8_t klen[kMaxSpUnits];
+    uint32_t count = 0;
+};
+
 struct LockedPrefix {
     char text[kMaxLockedText];
     uint32_t text_len = 0;
@@ -1203,12 +1213,60 @@ struct LockedPrefix {
     uint16_t tlen[kMaxLockedSegs];
     uint16_t rlen[kMaxLockedSegs];
     uint32_t count = 0;
+    char typed[kMaxLockedRaw];
+    uint32_t typed_len = 0;
+    uint16_t klen[kMaxLockedSegs];
+    uint8_t ucnt[kMaxLockedSegs];
+    uint8_t uplen[kMaxSpUnits];
+    uint8_t uklen[kMaxSpUnits];
+    uint32_t utotal = 0;
 };
+
+void load_sp_units(const Frame& frame, SpUnits* sp) {
+    sp->typed_len = 0;
+    sp->count = 0;
+    MapView state = MapView::of(frame.root.get("state"));
+    if (!state.valid) return;
+    const char* kt = nullptr;
+    uint32_t kl = 0;
+    if (!state.text("typed", &kt, &kl) || kl > kMaxBuffer) return;
+    ArrayView pa = ArrayView::of(state.get("sp_plen"));
+    ArrayView ka = ArrayView::of(state.get("sp_klen"));
+    if (!pa.valid || !ka.valid || pa.count != ka.count ||
+        pa.count > kMaxSpUnits)
+        return;
+    for (uint32_t i = 0; i < kl; ++i) sp->typed[i] = kt[i];
+    sp->typed_len = kl;
+    auto pc = pa.cursor();
+    auto kc = ka.cursor();
+    uint32_t ksum = 0;
+    for (uint64_t i = 0; i < pa.count; ++i) {
+        uint64_t pv = 0, kv = 0;
+        Span ps, ks;
+        if (!pc.next(&ps) || !kc.next(&ks) || !span_uint(ps, &pv) ||
+            !span_uint(ks, &kv)) {
+            sp->typed_len = 0;
+            sp->count = 0;
+            return;
+        }
+        sp->plen[i] = static_cast<uint8_t>(pv);
+        sp->klen[i] = static_cast<uint8_t>(kv);
+        ksum += sp->klen[i];
+    }
+    if (ksum != sp->typed_len) {
+        sp->typed_len = 0;
+        sp->count = 0;
+        return;
+    }
+    sp->count = static_cast<uint32_t>(pa.count);
+}
 
 void load_locked(const Frame& frame, LockedPrefix* lp) {
     lp->text_len = 0;
     lp->raw_len = 0;
     lp->count = 0;
+    lp->typed_len = 0;
+    lp->utotal = 0;
     MapView state = MapView::of(frame.root.get("state"));
     if (!state.valid) return;
     const char* t = nullptr;
@@ -1241,6 +1299,8 @@ void load_locked(const Frame& frame, LockedPrefix* lp) {
         }
         lp->tlen[i] = static_cast<uint16_t>(tv);
         lp->rlen[i] = static_cast<uint16_t>(rv);
+        lp->klen[i] = 0;
+        lp->ucnt[i] = 0;
         tsum += lp->tlen[i];
         rsum += lp->rlen[i];
     }
@@ -1251,6 +1311,55 @@ void load_locked(const Frame& frame, LockedPrefix* lp) {
         return;
     }
     lp->count = static_cast<uint32_t>(ta.count);
+
+    const char* kt = nullptr;
+    uint32_t kl = 0;
+    ArrayView ka = ArrayView::of(state.get("locked_klen"));
+    ArrayView ua = ArrayView::of(state.get("locked_ucnt"));
+    ArrayView upa = ArrayView::of(state.get("locked_uplen"));
+    ArrayView uka = ArrayView::of(state.get("locked_uklen"));
+    if (state.text("locked_typed", &kt, &kl) && kl > 0 && kl <= kMaxLockedRaw &&
+        ka.valid && ua.valid && ka.count == lp->count && ua.count == lp->count &&
+        upa.valid && uka.valid && upa.count == uka.count &&
+        upa.count <= kMaxSpUnits) {
+        for (uint32_t i = 0; i < kl; ++i) lp->typed[i] = kt[i];
+        auto kc = ka.cursor();
+        auto uc = ua.cursor();
+        uint32_t ksum = 0, usum = 0;
+        bool ok = true;
+        for (uint32_t i = 0; i < lp->count; ++i) {
+            uint64_t kv = 0, uv = 0;
+            Span ks, us;
+            if (!kc.next(&ks) || !uc.next(&us) || !span_uint(ks, &kv) ||
+                !span_uint(us, &uv)) {
+                ok = false;
+                break;
+            }
+            lp->klen[i] = static_cast<uint16_t>(kv);
+            lp->ucnt[i] = static_cast<uint8_t>(uv);
+            ksum += lp->klen[i];
+            usum += lp->ucnt[i];
+        }
+        if (ok && ksum == kl && usum == upa.count) {
+            auto upc = upa.cursor();
+            auto ukc = uka.cursor();
+            for (uint64_t i = 0; i < upa.count; ++i) {
+                uint64_t pv = 0, kv = 0;
+                Span ps, ks;
+                if (!upc.next(&ps) || !ukc.next(&ks) || !span_uint(ps, &pv) ||
+                    !span_uint(ks, &kv)) {
+                    ok = false;
+                    break;
+                }
+                lp->uplen[i] = static_cast<uint8_t>(pv);
+                lp->uklen[i] = static_cast<uint8_t>(kv);
+            }
+            if (ok) {
+                lp->typed_len = kl;
+                lp->utotal = static_cast<uint32_t>(upa.count);
+            }
+        }
+    }
 }
 
 bool g_segment_preedit = false;
@@ -1262,7 +1371,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     bool commit_phase, const LockedPrefix* lp = nullptr,
                     const char* sp_half_py = nullptr,
                     uint32_t sp_half_py_len = 0,
-                    bool sp_active = false) {
+                    bool sp_active = false,
+                    const SpUnits* sp_units = nullptr,
+                    const char* sp_half_raw = nullptr,
+                    uint32_t sp_half_raw_len = 0) {
     const bool has_sp_pending =
         !commit_phase && sp_half_py && sp_half_py_len > 0 &&
         (len + sp_half_py_len <= kMaxBuffer);
@@ -1282,6 +1394,28 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     if (has_sp_pending) {
         for (uint32_t i = 0; i < sp_half_py_len && eff_orig_len < kMaxBuffer; ++i)
             eff_orig[eff_orig_len++] = sp_half_py[i];
+    }
+
+    char eff_typed[kMaxBuffer];
+    uint32_t eff_typed_len = 0;
+    if (sp_active) {
+        if (sp_units && sp_units->typed_len > 0) {
+            for (uint32_t i = 0;
+                 i < sp_units->typed_len && eff_typed_len < kMaxBuffer; ++i)
+                eff_typed[eff_typed_len++] = sp_units->typed[i];
+        } else {
+            for (uint32_t i = 0; i < len && eff_typed_len < kMaxBuffer; ++i)
+                eff_typed[eff_typed_len++] = buffer[i];
+        }
+        if (!commit_phase && sp_half_raw && sp_half_raw_len > 0) {
+            for (uint32_t i = 0;
+                 i < sp_half_raw_len && eff_typed_len < kMaxBuffer; ++i)
+                eff_typed[eff_typed_len++] = sp_half_raw[i];
+        } else if (has_sp_pending) {
+            for (uint32_t i = 0;
+                 i < sp_half_py_len && eff_typed_len < kMaxBuffer; ++i)
+                eff_typed[eff_typed_len++] = sp_half_py[i];
+        }
     }
 
     Segment segments[kMaxSegments];
@@ -1309,10 +1443,15 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     }
 
     const bool has_locked = lp && lp->count > 0 && lp->text_len > 0;
+    const bool has_sp_state =
+        !commit_phase && sp_active && sp_units && sp_units->count > 0;
+    const bool has_locked_sp =
+        !commit_phase && has_locked && lp->typed_len > 0;
     Writer w(out, cap);
     w.map(4);
     w.key("state");
-    w.map((!commit_phase && has_locked) ? 6 : 2);
+    w.map(2u + ((!commit_phase && has_locked) ? 4u : 0u) +
+          (has_sp_state ? 3u : 0u) + (has_locked_sp ? 5u : 0u));
     w.key("buf");
     /* State keeps ONLY completed typed letters (excluding pending Shuangpin half
      * key), so the 2nd Shuangpin key or Backspace operates cleanly. */
@@ -1331,14 +1470,46 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         w.array(lp->count);
         for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->rlen[i]);
     }
+    if (has_sp_state) {
+        w.key("typed");
+        w.text(sp_units->typed, sp_units->typed_len);
+        w.key("sp_plen");
+        w.array(sp_units->count);
+        for (uint32_t i = 0; i < sp_units->count; ++i) w.u64(sp_units->plen[i]);
+        w.key("sp_klen");
+        w.array(sp_units->count);
+        for (uint32_t i = 0; i < sp_units->count; ++i) w.u64(sp_units->klen[i]);
+    }
+    if (has_locked_sp) {
+        w.key("locked_typed");
+        w.text(lp->typed, lp->typed_len);
+        w.key("locked_klen");
+        w.array(lp->count);
+        for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->klen[i]);
+        w.key("locked_ucnt");
+        w.array(lp->count);
+        for (uint32_t i = 0; i < lp->count; ++i) w.u64(lp->ucnt[i]);
+        w.key("locked_uplen");
+        w.array(lp->utotal);
+        for (uint32_t i = 0; i < lp->utotal; ++i) w.u64(lp->uplen[i]);
+        w.key("locked_uklen");
+        w.array(lp->utotal);
+        for (uint32_t i = 0; i < lp->utotal; ++i) w.u64(lp->uklen[i]);
+    }
 
     const uint32_t eff_cursor = has_sp_pending ? eff_len : cursor;
+    const bool emit_typed = sp_active && eff_typed_len > 0;
     w.key("workspace");
-    w.map(12 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0));
+    w.map(12 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0) +
+          (emit_typed ? 1 : 0));
     w.key("raw");
     w.text(eff_buf, eff_len);
     w.key("input");
     w.text(eff_orig, eff_orig_len);
+    if (emit_typed) {
+        w.key("typed");
+        w.text(eff_typed, eff_typed_len);
+    }
     w.key("cursor");
     w.u64(eff_cursor);
     w.key("segment_preedit");
@@ -1517,6 +1688,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             w.u64(0);
             w.key("end");
             w.u64(lock_bytes);
+        }
+        if (lock_bytes > 0) {
             w.key("type");
             w.u64(1);
         }
@@ -1581,6 +1754,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t cursor = load_cursor(frame, len);
     LockedPrefix lp;
     load_locked(frame, &lp);
+    SpUnits sp_units;
+    load_sp_units(frame, &sp_units);
     bool handled = false;
 
     const char* type = nullptr;
@@ -1612,15 +1787,40 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint32_t sp_half_py_len = 0;
     span_text(frame.workspace_value("plugin/pime-shuangpin-standard/half_pinyin"),
               &sp_half_py, &sp_half_py_len);
+    const char* sp_half_raw = nullptr;
+    uint32_t sp_half_raw_len = 0;
+    span_text(frame.workspace_value("plugin/pime-shuangpin-standard/half"),
+              &sp_half_raw, &sp_half_raw_len);
 
     auto append_sp_syllable = [&]() {
         if (!shuangpin_consumed) return;
         const char* syllable = nullptr;
         uint32_t syllable_len = 0;
-        if (span_text(
+        if (!span_text(
                 frame.workspace_value("plugin/pime-shuangpin-standard/syllable"),
-                &syllable, &syllable_len)) {
-            append(buffer, &len, &cursor, syllable, syllable_len);
+                &syllable, &syllable_len) ||
+            syllable_len == 0) {
+            return;
+        }
+        const uint32_t prev_len = len;
+        if (!append(buffer, &len, &cursor, syllable, syllable_len)) return;
+        const uint32_t added_plen = len - prev_len;
+        const char* pair = nullptr;
+        uint32_t pair_len = 0;
+        if (!span_text(
+                frame.workspace_value("plugin/pime-shuangpin-standard/raw_pair"),
+                &pair, &pair_len) ||
+            pair_len == 0) {
+            pair = syllable;
+            pair_len = syllable_len;
+        }
+        if (sp_active && sp_units.count < kMaxSpUnits &&
+            sp_units.typed_len + pair_len <= kMaxBuffer && added_plen > 0) {
+            for (uint32_t i = 0; i < pair_len; ++i)
+                sp_units.typed[sp_units.typed_len++] = pair[i];
+            sp_units.plen[sp_units.count] = static_cast<uint8_t>(added_plen);
+            sp_units.klen[sp_units.count] = static_cast<uint8_t>(pair_len);
+            ++sp_units.count;
         }
     };
 
@@ -1642,6 +1842,40 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                     lp.raw[lp.raw_len++] = buffer[i];
                 lp.tlen[lp.count] = static_cast<uint16_t>(sel_len);
                 lp.rlen[lp.count] = static_cast<uint16_t>(take);
+
+                if (sp_active && sp_units.count > 0) {
+                    uint32_t p_acc = 0, k_acc = 0, u_take = 0;
+                    while (u_take < sp_units.count &&
+                           p_acc + sp_units.plen[u_take] <= take) {
+                        p_acc += sp_units.plen[u_take];
+                        k_acc += sp_units.klen[u_take];
+                        ++u_take;
+                    }
+                    if (u_take > 0 &&
+                        lp.typed_len + k_acc <= kMaxLockedRaw &&
+                        lp.utotal + u_take <= kMaxSpUnits) {
+                        for (uint32_t i = 0; i < k_acc; ++i)
+                            lp.typed[lp.typed_len++] = sp_units.typed[i];
+                        for (uint32_t i = 0; i < u_take; ++i) {
+                            lp.uplen[lp.utotal + i] = sp_units.plen[i];
+                            lp.uklen[lp.utotal + i] = sp_units.klen[i];
+                        }
+                        lp.klen[lp.count] = static_cast<uint16_t>(k_acc);
+                        lp.ucnt[lp.count] = static_cast<uint8_t>(u_take);
+                        lp.utotal += u_take;
+                        for (uint32_t i = k_acc; i < sp_units.typed_len; ++i)
+                            sp_units.typed[i - k_acc] = sp_units.typed[i];
+                        sp_units.typed_len -= k_acc;
+                        for (uint32_t i = u_take; i < sp_units.count; ++i) {
+                            sp_units.plen[i - u_take] = sp_units.plen[i];
+                            sp_units.klen[i - u_take] = sp_units.klen[i];
+                        }
+                        sp_units.count -= u_take;
+                    } else {
+                        sp_units.count = 0;
+                        sp_units.typed_len = 0;
+                    }
+                }
                 ++lp.count;
                 for (uint32_t i = take; i < len; ++i)
                     buffer[i - take] = buffer[i];
@@ -1657,28 +1891,64 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         const bool is_v_calc_buf =
             !sp_active && len > 0 && (buffer[0] == 'v' || buffer[0] == 'V') &&
             (len == 1 || !ascii_alpha(buffer[1]));
-        if (len > 0 && !is_v_calc_buf) {
-            const char* typed = nullptr;
-            uint32_t typed_len = 0;
-            if (frame.event.text("text", &typed, &typed_len) &&
-                typed_len == 1) {
-                const char first = typed[0];
-                if ((first == '.' && is_url_dot_prefix(buffer, len)) ||
-                    (first == ':' && is_scheme_buffer(buffer, len))) {
+        char sp_url_probe[kMaxBuffer];
+        uint32_t sp_url_len = 0;
+        if (sp_active && lp.count == 0) {
+            for (uint32_t i = 0;
+                 i < sp_units.typed_len && sp_url_len < kMaxBuffer; ++i)
+                sp_url_probe[sp_url_len++] = sp_units.typed[i];
+            for (uint32_t i = 0;
+                 i < sp_half_raw_len && sp_url_len < kMaxBuffer; ++i)
+                sp_url_probe[sp_url_len++] = sp_half_raw[i];
+        }
+        const char* url_probe =
+            (sp_active && sp_url_len > 0) ? sp_url_probe : buffer;
+        const uint32_t url_probe_len =
+            (sp_active && sp_url_len > 0) ? sp_url_len : len;
+        if (url_probe_len > 0 && lp.count == 0 && !is_v_calc_buf) {
+            const char* typed_ev = nullptr;
+            uint32_t typed_ev_len = 0;
+            if (frame.event.text("text", &typed_ev, &typed_ev_len) &&
+                typed_ev_len == 1) {
+                const char first = typed_ev[0];
+                if ((first == '.' && is_url_dot_prefix(url_probe, url_probe_len)) ||
+                    (first == ':' && is_scheme_buffer(url_probe, url_probe_len))) {
                     uint32_t out_len_url = 0;
-                    for (uint32_t i = 0; i < len && out_len_url < kMaxUrl; ++i)
-                        url[out_len_url++] = buffer[i];
+                    for (uint32_t i = 0;
+                         i < url_probe_len && out_len_url < kMaxUrl; ++i)
+                        url[out_len_url++] = url_probe[i];
                     if (out_len_url < kMaxUrl) url[out_len_url++] = first;
                     return respond_url(out, cap, out_len, url, out_len_url,
                                        true, true, false, true, true);
                 }
             }
         }
+
+        uint64_t digit_val = 0;
+        const bool valid_digit =
+            text_is(action, action_len, "digit") &&
+            span_uint(frame.workspace_value("plugin/pime-keymap-default/digit"),
+                      &digit_val) &&
+            digit_val >= 1 && digit_val <= 9;
+
         if (text_is(action, action_len, "backspace")) {
             if (shuangpin_consumed) {
                 /* pime-shuangpin-standard just dropped a pending half syllable. */
                 handled = true;
+            } else if (sp_active && sp_units.count > 0 && cursor == len) {
+                /* Pop one completed 2-key Shuangpin syllable in a single Backspace
+                 * instead of requiring 2-6 Backspaces through half-deleted Quanpin. */
+                --sp_units.count;
+                const uint32_t drop_p = sp_units.plen[sp_units.count];
+                const uint32_t drop_k = sp_units.klen[sp_units.count];
+                len = len > drop_p ? (len - drop_p) : 0;
+                cursor = len;
+                sp_units.typed_len =
+                    sp_units.typed_len > drop_k ? (sp_units.typed_len - drop_k) : 0;
+                handled = true;
             } else if (cursor > 0 && erase_at(buffer, &len, &cursor, true)) {
+                sp_units.count = 0;
+                sp_units.typed_len = 0;
                 handled = true;
             } else if (lp.count > 0) {
                 --lp.count;
@@ -1694,46 +1964,89 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                     buffer[i] = lp.raw[lp.raw_len + i];
                 len = rl + keep;
                 cursor = rl;
+
+                if (sp_active && lp.typed_len > 0 && lp.ucnt[lp.count] > 0) {
+                    const uint32_t kl = lp.klen[lp.count];
+                    const uint32_t uc = lp.ucnt[lp.count];
+                    lp.typed_len = lp.typed_len >= kl ? (lp.typed_len - kl) : 0;
+                    lp.utotal = lp.utotal >= uc ? (lp.utotal - uc) : 0;
+                    const uint32_t k_keep =
+                        kl + sp_units.typed_len <= kMaxBuffer
+                            ? sp_units.typed_len
+                            : (kMaxBuffer > kl ? kMaxBuffer - kl : 0);
+                    for (uint32_t i = k_keep; i > 0; --i)
+                        sp_units.typed[i - 1 + kl] = sp_units.typed[i - 1];
+                    for (uint32_t i = 0; i < kl && i < kMaxBuffer; ++i)
+                        sp_units.typed[i] = lp.typed[lp.typed_len + i];
+                    sp_units.typed_len = kl + k_keep;
+                    const uint32_t u_keep =
+                        uc + sp_units.count <= kMaxSpUnits
+                            ? sp_units.count
+                            : (kMaxSpUnits > uc ? kMaxSpUnits - uc : 0);
+                    for (uint32_t i = u_keep; i > 0; --i) {
+                        sp_units.plen[i - 1 + uc] = sp_units.plen[i - 1];
+                        sp_units.klen[i - 1 + uc] = sp_units.klen[i - 1];
+                    }
+                    for (uint32_t i = 0; i < uc && i < kMaxSpUnits; ++i) {
+                        sp_units.plen[i] = lp.uplen[lp.utotal + i];
+                        sp_units.klen[i] = lp.uklen[lp.utotal + i];
+                    }
+                    sp_units.count = uc + u_keep;
+                }
                 handled = true;
             }
         } else if (text_is(action, action_len, "delete")) {
             if (len > 0) {
                 erase_at(buffer, &len, &cursor, false);
+                sp_units.count = 0;
+                sp_units.typed_len = 0;
                 handled = true;
             }
         } else if (text_is(action, action_len, "left")) {
-            if (len > 0) {
+            if (len > 0 || lp.count > 0) {
                 if (cursor > 0) --cursor;
                 handled = true;
             }
         } else if (text_is(action, action_len, "right")) {
-            if (len > 0) {
+            if (len > 0 || lp.count > 0) {
                 if (cursor < len) ++cursor;
                 handled = true;
             }
         } else if (text_is(action, action_len, "home")) {
-            if (len > 0) {
+            if (len > 0 || lp.count > 0) {
                 cursor = 0;
                 handled = true;
             }
         } else if (text_is(action, action_len, "end")) {
-            if (len > 0) {
+            if (len > 0 || lp.count > 0) {
                 cursor = len;
                 handled = true;
             }
+        } else if (text_is(action, action_len, "pageup") ||
+                   text_is(action, action_len, "pagedown") ||
+                   text_is(action, action_len, "up") ||
+                   text_is(action, action_len, "down")) {
+            if (len > 0 || lp.count > 0 || sp_half_py_len > 0) handled = true;
         } else if (text_is(action, action_len, "escape")) {
             len = 0;
             cursor = 0;
             lp.count = 0;
             lp.text_len = 0;
             lp.raw_len = 0;
+            lp.typed_len = 0;
+            lp.utotal = 0;
+            sp_units.count = 0;
+            sp_units.typed_len = 0;
             sp_half_py = nullptr;
             sp_half_py_len = 0;
+            sp_half_raw = nullptr;
+            sp_half_raw_len = 0;
             handled = true;
         } else if (text_is(action, action_len, "space") ||
                    text_is(action, action_len, "enter") ||
-                   (text_is(action, action_len, "digit") && !is_v_calc_buf &&
-                    (len > 0 || lp.count > 0))) {
+                   text_is(action, action_len, "shift") ||
+                   (valid_digit && !is_v_calc_buf &&
+                    (len > 0 || lp.count > 0 || sp_half_py_len > 0))) {
             append_sp_syllable();
             commit_phase = true;
         } else if (shuangpin_consumed) {
@@ -1742,8 +2055,19 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
-            if (frame.event_text(&text, &text_len))
+            if (frame.event_text(&text, &text_len)) {
                 handled = append(buffer, &len, &cursor, text, text_len);
+                if (handled && sp_active && sp_units.count < kMaxSpUnits &&
+                    sp_units.typed_len + text_len <= kMaxBuffer) {
+                    for (uint32_t i = 0; i < text_len; ++i)
+                        sp_units.typed[sp_units.typed_len++] = text[i];
+                    sp_units.plen[sp_units.count] =
+                        static_cast<uint8_t>(text_len);
+                    sp_units.klen[sp_units.count] =
+                        static_cast<uint8_t>(text_len);
+                    ++sp_units.count;
+                }
+            }
         }
     }
 
@@ -1801,7 +2125,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     return respond(out, cap, out_len, buffer, len, cursor, buffer, len,
                    correction.valid ? &correction : nullptr, handled,
-                   commit_phase, &lp, sp_half_py, sp_half_py_len, sp_active);
+                   commit_phase, &lp, sp_half_py, sp_half_py_len, sp_active,
+                   &sp_units, sp_half_raw, sp_half_raw_len);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,

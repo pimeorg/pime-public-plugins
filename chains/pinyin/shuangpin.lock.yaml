@@ -7,53 +7,53 @@ chain: shuangpin
 core: 1.0.0
 plugins:
 - id: pime-keymap-default
-  version: 1.4.2
-  code_hash: sha256:unbuilt
+  version: 1.4.4
+  code_hash: sha256:c812aaa176d4f097f61b2aecd99f72f150c6c88264ec168cfdc4608177926f51
 - id: pime-shuangpin-standard
-  version: 1.1.5
-  code_hash: sha256:unbuilt
+  version: 1.2.0
+  code_hash: sha256:cb76a51e29d17c6e2eb975d07a487a0cdf21c33e5abc8dd04868a75f76ccebbc
 - id: pime-pinyin-parse
-  version: 1.8.5
-  code_hash: sha256:unbuilt
+  version: 1.9.0
+  code_hash: sha256:6ea0a065d4accf2769b59b9636c342fecc700cd66fef104cc0f4fb01396cef75
 - id: pime-shape-parse
   version: 1.0.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:0e479a8b9430663771ae50e822c541e1a62cd467e2d39906b9237fe7e140427e
 - id: pime-pinyin-translate
   version: 1.10.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:9154c0ec44d41022fc2261dfb6785e54d14e741be542cfad59b40285dfd3ebd1
 - id: pime-pinyin-rank
   version: 1.6.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:abb48f096ec180a528555cd27298c0fa185c32780ba59dcb9654ad26bcc0821f
 - id: pime-special-candidates
   version: 1.0.3
-  code_hash: sha256:unbuilt
+  code_hash: sha256:0584642bee43e98d3d645b933548158b5a5cfed24aa4c0e17625367792dee5b6
 - id: pime-shortcuts
   version: 1.0.3
-  code_hash: sha256:unbuilt
+  code_hash: sha256:99fa6d5d261736e8b7c1e24652d0843696d91909e8ab95da2f985e31d2e77e6f
 - id: pime-hans-hant
   version: 1.0.4
-  code_hash: sha256:unbuilt
+  code_hash: sha256:f43242c5aa505d5dd24629c3173774fbe42ffaab2ff7817159cd1a9e0ff8503a
 - id: pime-shape-translate
   version: 1.0.3
-  code_hash: sha256:unbuilt
+  code_hash: sha256:2bab05f023784818c784a056707d46cd23ad41ceb64344f5a1adcb75b531a74b
 - id: pime-emoji-suggest
   version: 1.0.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:b5ff225daea452035b128a601bb333217c44369a33605795d0784a555b20637e
 - id: pime-clip-code
   version: 1.0.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:345419711bd8b60ee54a84b06619ecdd8b0b4234b4fc99cab5018649fa4507e8
 - id: pime-candidates-format
-  version: 1.7.4
-  code_hash: sha256:unbuilt
+  version: 1.7.5
+  code_hash: sha256:8071af7ce37001d45bc07ad16221e0487fc573f1ed6e02a1a2adddc7ebd54b61
 - id: pime-learn-user-dict
   version: 1.2.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:dcd29f1bace34e66be1da2288565b445594a7ec707cee58f8b6d61a59dcae031
 - id: pime-predict-context
   version: 1.3.2
-  code_hash: sha256:unbuilt
+  code_hash: sha256:1bf8f2859b0940e1cfbab8604b09ac5e9deedc1f1473a6104d1e4e2ae14695f2
 - id: pime-app-mode
   version: 1.0.4
-  code_hash: sha256:unbuilt
+  code_hash: sha256:621a61cf466769bdaf975d3f991141a624269aadb2af393ad2a74f67dbd1ddce
 - id: pime-learn-frequency
   version: 1.0.0
-  code_hash: sha256:unbuilt
+  code_hash: sha256:6fc6929f876ae74f4e7f8dd39673d6a15277124538a4a3454e65695269e70b01

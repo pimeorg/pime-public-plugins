@@ -310,7 +310,19 @@ Mark decide(char mark, const char* before, uint32_t before_len,
     if (dashes >= 1 && digit && !letter && token_len >= 6) return kHalf;
     if ((token[0] == 'v' || token[0] == 'V') && digit && dots >= 1)
         return kHalf; /* v1.2.3 */
-    return op ? kHalf : kContext; /* x=1, a_b, C++ */
+    if (op) return kHalf; /* x=1, a_b, C++ */
+    /* An inline English/brand word directly touching preceding Chinese text
+     * ("我用iPhone", "打开PPT", "支持AI") is part of Chinese prose, so sentence
+     * punctuation after it follows the enclosing Chinese context. */
+    if (letter && !digit && left > 0 && right == 0 &&
+        static_cast<uint8_t>(before[left - 1]) >= 0x80 &&
+        (is_sentence_mark(mark) || mark == ':')) {
+        return prefers_full_width(before, left, after + right,
+                                  after_len - right)
+                   ? kFull
+                   : kContext;
+    }
+    return kContext;
 }
 
 }  // namespace punct

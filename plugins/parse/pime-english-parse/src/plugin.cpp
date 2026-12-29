@@ -57,7 +57,7 @@ bool append(char* buffer, uint32_t* len, const char* text, uint32_t text_len) {
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, bool handled,
-                    bool commit_phase) {
+                    bool commit_phase, bool precommit = false) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -76,7 +76,12 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.boolean(handled);
 
     w.key("commands");
-    if (commit_phase) {
+    if (precommit) {
+        w.array(1);
+        w.map(1);
+        w.key("type");
+        w.text("precommit");
+    } else if (commit_phase) {
         w.array(0);
     } else if (len > 0) {
         w.array(1);
@@ -149,15 +154,37 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         } else if (text_is(action, action_len, "escape")) {
             len = 0;
             handled = true;
+        } else if (text_is(action, action_len, "pageup") ||
+                   text_is(action, action_len, "pagedown") ||
+                   text_is(action, action_len, "up") ||
+                   text_is(action, action_len, "down") ||
+                   text_is(action, action_len, "left") ||
+                   text_is(action, action_len, "right") ||
+                   text_is(action, action_len, "home") ||
+                   text_is(action, action_len, "end")) {
+            if (len > 0) handled = true;
         } else if (text_is(action, action_len, "space") ||
-                   text_is(action, action_len, "enter")) {
+                   text_is(action, action_len, "enter") ||
+                   text_is(action, action_len, "shift") ||
+                   (text_is(action, action_len, "digit") && len > 0)) {
             /* format commits the highlighted candidate on these keys. */
             commit_phase = true;
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
-            if (frame.event_text(&text, &text_len))
+            if (frame.event_text(&text, &text_len)) {
                 handled = append(buffer, &len, text, text_len);
+                if (!handled && len > 0 && text_len == 1 && action_len == 0) {
+                    const char c = text[0];
+                    uint64_t modifiers = 0;
+                    frame.event.uint("modifiers", &modifiers);
+                    if ((modifiers & (2ull | 4ull | 8ull)) == 0 &&
+                        c > 0x20 && c < 0x7F && !ascii_alpha(c) && c != '\'') {
+                        return respond(out, cap, out_len, buffer, len, false,
+                                       false, true);
+                    }
+                }
+            }
         }
     }
 
