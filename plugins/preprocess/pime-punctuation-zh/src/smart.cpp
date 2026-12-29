@@ -311,10 +311,12 @@ Mark decide(char mark, const char* before, uint32_t before_len,
     if ((token[0] == 'v' || token[0] == 'V') && digit && dots >= 1)
         return kHalf; /* v1.2.3 */
     if (op) return kHalf; /* x=1, a_b, C++ */
-    /* An inline English/brand word directly touching preceding Chinese text
-     * ("我用iPhone", "打开PPT", "支持AI") is part of Chinese prose, so sentence
-     * punctuation after it follows the enclosing Chinese context. */
-    if (letter && !digit && left > 0 && right == 0 &&
+    /* An inline English/alphanumeric word directly touching preceding Chinese
+     * text ("我用iPhone", "我买了iPhone16", "支持5G", "打开PPT") is part of
+     * Chinese prose, so sentence punctuation after it follows Chinese context
+     * (note: trailing digit + '.'/':'/'-'/'/' like "v1." or "3." was already
+     * returned as kHalf above!). */
+    if (letter && left > 0 && right == 0 &&
         static_cast<uint8_t>(before[left - 1]) >= 0x80 &&
         (is_sentence_mark(mark) || mark == ':')) {
         return prefers_full_width(before, left, after + right,

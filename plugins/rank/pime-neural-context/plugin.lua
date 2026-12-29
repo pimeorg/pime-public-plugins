@@ -1,7 +1,8 @@
--- pime-neural-context 2.3.4: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.4.0: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
---   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes)
+--   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes,
+--     inline smart punctuation, inline mixed digits & alphanumeric units)
 --     + zero-copy PDI1 (1.6M+ base & user external .pdict) lexicon cohesion fusion
 --     + simultaneous mixed-English + hierarchical prefix partial word/char selection
 --   - Full single-syllable homophone recall (100+ chars ranked by neural context + unigram freq)
@@ -24,7 +25,7 @@ local cfg = {
   enable_personalization = true,
   predict_enabled = true,
   emoji_suggest = true,
-  beam_width = 6,
+  beam_width = 8,
   max_candidates = 96,
   temperature_pct = 115,
 }
@@ -289,7 +290,11 @@ local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
   if raw_cur >= #raw_s then return #seg_s end
   local ri, si = 1, 1
   while ri <= raw_cur and si <= #seg_s do
-    if seg_s:byte(si) == raw_s:byte(ri) then
+    local rb = raw_s:byte(ri)
+    local sb = seg_s:byte(si)
+    if sb == rb or
+       (rb >= 65 and rb <= 90 and sb == rb + 32) or
+       (sb >= 65 and sb <= 90 and rb == sb + 32) then
       ri = ri + 1
       si = si + 1
     else
@@ -298,7 +303,6 @@ local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
   end
   return si - 1
 end
-
 local function flush_profile()
   if not session_id or not cfg.enable_personalization then return end
   local res = pime.ml.run(session_id, { op = "profile_export" })
@@ -348,12 +352,13 @@ end
 local function observe_commit(st, keys_str, word, before, after, dom, is_typo, defer_flush)
   if not session_id or not cfg.enable_personalization then return false end
   if type(word) ~= "string" or #word == 0 then return false end
+  local has_punct = (keys_str or ""):find("[^A-Za-z0-9']") ~= nil
   local clean_k = (keys_str or ""):gsub("[^A-Za-z0-9]", "")
   local n_chars = count_utf8_chars(word)
   local prev_w = st and st.last_word or ""
   local learned = false
-  -- Guard user_dict against raw typo spellings and overly long full-sentence keys
-  if not is_typo and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
+  -- Guard user_dict against raw typo spellings, multi-clause punctuated strings, and overly long keys
+  if not is_typo and not has_punct and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
     pime.ml.run(session_id, {
       op = "observe",
       keys = keys_str or "",
@@ -926,8 +931,11 @@ function pime.process(input)
   end
 
   -- 4. Track paging for direct key-mode digit selection (clamped to valid page bounds)
+  -- 4. Track paging for direct key-mode digit selection (clamped to valid page bounds).
+  --    Note: Home/End during active composition move the preedit cursor (`paging_blocked`), not pages!
+  local paging_blocked = ws["plugin/pime-pinyin-parse/paging_blocked"] == true
   local is_paging = false
-  if ev_type == "key" and #input_raw > 0 then
+  if ev_type == "key" and #input_raw > 0 and not paging_blocked then
     local last_p = 0
     if st.cache_ranked and #st.cache_ranked > 0 then
       last_p = math.max(0, math.floor((#st.cache_ranked - 1) / math.max(1, page_size)))
@@ -938,15 +946,8 @@ function pime.process(input)
     elseif action == "pageup" or action == "up" then
       if st.page_idx > 0 then st.page_idx = st.page_idx - 1 end
       is_paging = true
-    elseif action == "home" then
-      st.page_idx = 0
-      is_paging = true
-    elseif action == "end" then
-      st.page_idx = last_p
-      is_paging = true
     end
   end
-
   -- 5. Active Composition: V4 Standalone End-to-End Streaming Neural + Lexicon Decoder
   if #locked == 0 then
     reset_partial_segs(st)

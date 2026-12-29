@@ -291,13 +291,18 @@ bool is_second_key(const char* text, uint32_t len) {
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
                     bool handled, const char* syllable, uint32_t syllable_len,
                     const char* keys = nullptr, uint32_t keys_len = 0,
-                    const char* raw_pair = nullptr, uint32_t raw_pair_len = 0) {
+                    const char* raw_pair = nullptr, uint32_t raw_pair_len = 0,
+                    const char* flushed_syl = nullptr, uint32_t flushed_syl_len = 0,
+                    const char* flushed_raw = nullptr, uint32_t flushed_raw_len = 0) {
     char all_keys[kMaxRawKeys + 2];
     uint32_t all_keys_len = 0;
     for (uint32_t i = 0; i < keys_len && all_keys_len < kMaxRawKeys; ++i)
         all_keys[all_keys_len++] = keys[i];
     if (half && all_keys_len < kMaxRawKeys + 1)
         all_keys[all_keys_len++] = half;
+
+    const bool has_flushed = flushed_syl && flushed_syl_len > 0;
+    const bool has_flushed_raw = has_flushed && flushed_raw && flushed_raw_len > 0;
 
     Writer w(out, cap);
     w.map(4);
@@ -318,6 +323,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
     const uint32_t ws_fields =
         1u + (handled ? 1u : 0u) + ((handled && syllable) ? 1u : 0u) +
         ((handled && raw_pair && raw_pair_len > 0) ? 1u : 0u) +
+        (has_flushed ? 1u : 0u) + (has_flushed_raw ? 1u : 0u) +
         (half ? 2u : 0u) + (all_keys_len > 0 ? 1u : 0u);
     w.map(ws_fields);
     w.key("active");
@@ -332,6 +338,14 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
         if (raw_pair && raw_pair_len > 0) {
             w.key("raw_pair");
             w.text(raw_pair, raw_pair_len);
+        }
+    }
+    if (has_flushed) {
+        w.key("flushed_syllable");
+        w.text(flushed_syl, flushed_syl_len);
+        if (has_flushed_raw) {
+            w.key("flushed_raw");
+            w.text(flushed_raw, flushed_raw_len);
         }
     }
     if (half) {
@@ -413,15 +427,31 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
     }
 
-    /* Paging and arrow navigation keep a pending half syllable intact. */
+    /* Backward cursor moves flush any pending half syllable into parse buffer
+     * first so the caret can step freely across the entire preedit! */
+    if (text_equal(action, action_len, "left") ||
+        text_equal(action, action_len, "home") ||
+        text_equal(action, action_len, "prev_syllable")) {
+        if (has_half) {
+            char py[4] = {};
+            const uint32_t py_len = half_pinyin_for(half, py);
+            char one[2] = {half, 0};
+            push_keys(keys, &keys_len, one, 1);
+            return respond(out, cap, out_len, 0, false, nullptr, 0, keys,
+                           keys_len, nullptr, 0, py, py_len, one, 1);
+        }
+        return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
+    }
+
+    /* Paging and forward arrow navigation keep a pending half syllable intact. */
     if (text_equal(action, action_len, "pageup") ||
         text_equal(action, action_len, "pagedown") ||
         text_equal(action, action_len, "up") ||
         text_equal(action, action_len, "down") ||
-        text_equal(action, action_len, "left") ||
         text_equal(action, action_len, "right") ||
-        text_equal(action, action_len, "home") ||
-        text_equal(action, action_len, "end")) {
+        text_equal(action, action_len, "end") ||
+        text_equal(action, action_len, "next_syllable") ||
+        text_equal(action, action_len, "tab")) {
         return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
     }
 
@@ -459,8 +489,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     if (!has_half) {
-        if (!is_first_key(text, text_len))
+        if (!is_first_key(text, text_len)) {
+            if (keys_len > 0 && text && text_len == 1 &&
+                static_cast<uint8_t>(text[0]) > 0x20 &&
+                static_cast<uint8_t>(text[0]) < 0x7F) {
+                push_keys(keys, &keys_len, text, 1);
+            }
             return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
+        }
         return respond(out, cap, out_len, text[0], true, nullptr, 0, keys, keys_len);
     }
 
@@ -473,9 +509,22 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             return respond(out, cap, out_len, 0, true, py, py_len, keys, keys_len,
                            one, 1);
         }
-        /* Non-Shuangpin punctuation (e.g. ',', '.', '?', or ';' in Xiaohe):
-         * keep `half` intact and let punctuation-zh emit `precommit`, which
-         * replays Space to flush `half` and commit the candidate cleanly. */
+        /* Non-Shuangpin inline digit or punctuation (e.g. '3', ',', '.', '?', or
+         * ';' in Xiaohe): flush `half` into `flushed_syllable` without marking
+         * `consumed` so punctuation-zh & pinyin-parse append the inline mark or
+         * digit right after `half` (and if punctuation-zh emits `precommit`,
+         * pime-core rolls back frame state cleanly before replaying Space!). */
+        if (text && text_len == 1 &&
+            static_cast<uint8_t>(text[0]) > 0x20 &&
+            static_cast<uint8_t>(text[0]) < 0x7F) {
+            char py[4] = {};
+            const uint32_t py_len = half_pinyin_for(half, py);
+            char one[2] = {half, 0};
+            push_keys(keys, &keys_len, one, 1);
+            push_keys(keys, &keys_len, text, 1);
+            return respond(out, cap, out_len, 0, false, nullptr, 0, keys,
+                           keys_len, nullptr, 0, py, py_len, one, 1);
+        }
         return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
     }
 

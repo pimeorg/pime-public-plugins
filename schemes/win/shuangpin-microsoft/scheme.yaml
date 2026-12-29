@@ -3,22 +3,22 @@ api: 1
 id: shuangpin-microsoft
 name: 双拼 · 微软
 description: 微软双拼（桌面 · V4 神经整句 + 百万词库）
-version: 2.1.3
+version: 2.2.0
 chain: shuangpin-microsoft.cbor
 plugins:
-  - { id: pime-keymap-default, version: 1.4.4 }
-  - { id: pime-punctuation-zh, version: 2.3.5 }
-  - { id: pime-shuangpin-standard, version: 1.2.0 }
-  - { id: pime-pinyin-parse, version: 1.9.0 }
+  - { id: pime-keymap-default, version: 1.5.0 }
+  - { id: pime-punctuation-zh, version: 2.4.0 }
+  - { id: pime-shuangpin-standard, version: 1.2.1 }
+  - { id: pime-pinyin-parse, version: 1.10.0 }
   - { id: pime-shape-parse, version: 1.0.2 }
   - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }
   - { id: pime-shape-translate, version: 1.0.3 }
-  - { id: pime-neural-context, version: 2.3.4 }
+  - { id: pime-neural-context, version: 2.4.0 }
   - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }
   - { id: pime-clipboard, version: 2.2.3 }
-  - { id: pime-candidates-format, version: 1.7.5 }
+  - { id: pime-candidates-format, version: 1.7.6 }
   - { id: pime-app-mode, version: 1.0.4 }
   - { id: pime-model-manager, version: 1.0.2 }

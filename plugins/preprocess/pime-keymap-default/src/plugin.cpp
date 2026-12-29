@@ -50,6 +50,7 @@ constexpr uint64_t kKeyBacktick = 192;
 bool g_space_selects = true;
 bool g_candidate_keys = true;
 bool g_number_selects = true;
+bool g_inline_digits = false;
 bool g_minus_equal_paging = true;
 
 /* Navigation and paging only become actions while a chain has candidates;
@@ -58,7 +59,7 @@ bool g_minus_equal_paging = true;
 const char* action_for(uint64_t keycode, bool shifted) {
     switch (keycode) {
         case kKeyBackspace: return "backspace";
-        case kKeyTab: return "tab";
+        case kKeyTab: return shifted ? "prev_syllable" : "tab";
         case kKeyEnter: return "enter";
         case kKeyEscape: return "escape";
         case kKeySpace: return "space";
@@ -69,7 +70,6 @@ const char* action_for(uint64_t keycode, bool shifted) {
         default: return nullptr;
     }
 }
-
 const char* candidate_action_for(uint64_t keycode, bool shifted) {
     switch (keycode) {
         case kKeyLeft: return "left";
@@ -129,6 +129,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_space_selects = true;
     g_candidate_keys = true;
     g_number_selects = true;
+    g_inline_digits = false;
     g_minus_equal_paging = true;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
@@ -141,6 +142,8 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
         if (settings.boolean("candidate_keys", &value)) g_candidate_keys = value;
         if (settings.boolean("number_selects_candidate", &value))
             g_number_selects = value;
+        if (settings.boolean("inline_digits", &value))
+            g_inline_digits = value;
         if (settings.boolean("minus_equal_paging", &value))
             g_minus_equal_paging = value;
     }
@@ -164,14 +167,27 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (frame.event.uint("action", &action) && action != 0)
         return respond(out, cap, out_len, nullptr);
 
-    uint64_t modifiers = 0;
-    if (frame.event.uint("modifiers", &modifiers) &&
-        (modifiers & (kModCtrl | kModAlt | kModMeta)))
-        return respond(out, cap, out_len, nullptr);
-
     uint64_t keycode = 0;
     if (!frame.event.uint("keycode", &keycode))
         return respond(out, cap, out_len, nullptr);
+
+    uint64_t modifiers = 0;
+    frame.event.uint("modifiers", &modifiers);
+    if (modifiers & (kModCtrl | kModAlt | kModMeta)) {
+        /* Ctrl+Left / Ctrl+Right jump across Pinyin syllables in 1 keystroke. */
+        if (g_candidate_keys && modifiers == kModCtrl &&
+            (keycode == kKeyLeft || keycode == kKeyRight)) {
+            return respond(out, cap, out_len,
+                           keycode == kKeyLeft ? "prev_syllable" : "next_syllable");
+        }
+        /* Alt+1..9 always selects candidates even when inline_digits is enabled. */
+        if (g_number_selects && modifiers == kModAlt &&
+            keycode > kKeyDigitFirst && keycode <= kKeyDigitLast) {
+            return respond(out, cap, out_len, "digit",
+                           static_cast<int>(keycode - kKeyDigitFirst));
+        }
+        return respond(out, cap, out_len, nullptr);
+    }
 
     const char* text = nullptr;
     uint32_t text_len = 0;
@@ -193,10 +209,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!mapped && g_candidate_keys && !ascii_nav_collision)
         mapped = candidate_action_for(keycode, shifted);
     int digit = -1;
-    /* Only 1..9 select candidate slots; '0' is never a candidate label and must
-     * not trigger digit-selection commit_phase in parse plugins. */
+    /* Only 1..9 select candidate slots; '0' is never a candidate label.
+     * When inline_digits is enabled, top-row 0..9 pass through as inline digits
+     * while Numpad 1..9 and Alt+1..9 continue selecting candidates directly. */
     if (!mapped && !shifted && g_number_selects) {
-        if (keycode > kKeyDigitFirst && keycode <= kKeyDigitLast &&
+        if (!g_inline_digits &&
+            keycode > kKeyDigitFirst && keycode <= kKeyDigitLast &&
             (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
             mapped = "digit";
             digit = static_cast<int>(keycode - kKeyDigitFirst);
@@ -219,9 +237,9 @@ PIME_EXPORT void pime_shutdown(void) {
     g_space_selects = true;
     g_candidate_keys = true;
     g_number_selects = true;
+    g_inline_digits = false;
     g_minus_equal_paging = true;
 }
-
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_scratch));
 }

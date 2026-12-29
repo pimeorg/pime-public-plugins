@@ -30,8 +30,8 @@ using namespace pimeplug;
 namespace {
 
 constexpr uint32_t kScratchBytes = 16384;
-constexpr uint32_t kMaxBuffer = 96;
-constexpr uint32_t kMaxSegments = 32;
+constexpr uint32_t kMaxBuffer = 160;
+constexpr uint32_t kMaxSegments = 40;
 constexpr uint32_t kMaxMarks = 8;
 /* How many equally-ranked corrected readings are handed to translate. Several
  * single-key readings can tie structurally ("wishi" -> "woshi"/"wushi"); only
@@ -979,8 +979,20 @@ uint32_t load_cursor(const Frame& frame, uint32_t len) {
     return len;
 }
 
+bool insert_bytes_at_cursor(char* buffer, uint32_t* len, uint32_t* cursor,
+                            const char* ins, uint32_t ins_len) {
+    if (!ins || ins_len == 0 || *len + ins_len > kMaxBuffer) return false;
+    uint32_t at = *cursor <= *len ? *cursor : *len;
+    for (uint32_t j = *len; j > at; --j)
+        buffer[j + ins_len - 1] = buffer[j - 1];
+    for (uint32_t i = 0; i < ins_len; ++i) buffer[at + i] = ins[i];
+    *len += ins_len;
+    *cursor = at + ins_len;
+    return true;
+}
+
 bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
-            uint32_t text_len) {
+            uint32_t text_len, bool allow_inline_digit = false) {
     bool changed = false;
     for (uint32_t i = 0; i < text_len && *len < kMaxBuffer; ++i) {
         char c = text[i];
@@ -996,9 +1008,9 @@ bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
                              (c == '+' || c == '-' || c == '*' || c == '/' ||
                               c == '(' || c == ')' || c == '%' || c == '^' ||
                               c == '.' || c == '='));
-        if (letter || v_body) {
-            /* Insert at the caret, shifting the tail right, so typing in the
-             * middle of the preedit edits where the caret blinks. */
+        const bool inline_digit =
+            allow_inline_digit && (lc >= '0' && lc <= '9');
+        if (letter || v_body || inline_digit) {
             uint32_t at = *cursor <= *len ? *cursor : *len;
             for (uint32_t j = *len; j > at; --j) buffer[j] = buffer[j - 1];
             buffer[at] = c;
@@ -1010,17 +1022,112 @@ bool append(char* buffer, uint32_t* len, uint32_t* cursor, const char* text,
     return changed;
 }
 
-/* Deletes the byte before the caret (backspace) or at it (delete). */
+uint32_t prev_utf8_offset(const char* buffer, uint32_t cursor) {
+    if (cursor == 0) return 0;
+    uint32_t pos = cursor - 1;
+    while (pos > 0 && (static_cast<uint8_t>(buffer[pos]) & 0xC0) == 0x80) --pos;
+    return pos;
+}
+
+uint32_t next_utf8_offset(const char* buffer, uint32_t len, uint32_t cursor) {
+    if (cursor >= len) return len;
+    uint32_t pos = cursor + 1;
+    while (pos < len && (static_cast<uint8_t>(buffer[pos]) & 0xC0) == 0x80)
+        ++pos;
+    return pos;
+}
+
+/* Deletes the UTF-8 codepoint before the caret (backspace) or at it (delete). */
 bool erase_at(char* buffer, uint32_t* len, uint32_t* cursor, bool before) {
-    const uint32_t at = before ? (*cursor == 0 ? 0 : *cursor - 1) : *cursor;
-    if (*cursor == 0 && before) return false;
-    if (at >= *len) return false;
-    for (uint32_t j = at; j + 1 < *len; ++j) buffer[j] = buffer[j + 1];
-    --(*len);
-    if (*cursor > at) --(*cursor);
+    if (before) {
+        if (*cursor == 0) return false;
+        const uint32_t start = prev_utf8_offset(buffer, *cursor);
+        const uint32_t span = *cursor - start;
+        for (uint32_t j = start; j + span < *len; ++j)
+            buffer[j] = buffer[j + span];
+        *len -= span;
+        *cursor = start;
+        return true;
+    }
+    if (*cursor >= *len) return false;
+    const uint32_t end = next_utf8_offset(buffer, *len, *cursor);
+    const uint32_t span = end - *cursor;
+    for (uint32_t j = *cursor; j + span < *len; ++j)
+        buffer[j] = buffer[j + span];
+    *len -= span;
     return true;
 }
 
+/* Collect sorted syllable & inline-token cut offsets in `buffer[0..len)` so
+ * Ctrl+Left/Right and Tab/Shift+Tab jump cleanly across syllables & symbols! */
+uint32_t collect_syllable_cuts(const char* buffer, uint32_t len,
+                               uint32_t* cuts, uint32_t max_cuts) {
+    uint32_t n_cuts = 0;
+    if (max_cuts == 0) return 0;
+    cuts[n_cuts++] = 0;
+    uint32_t i = 0;
+    while (i < len && n_cuts < max_cuts) {
+        if (buffer[i] == '\'') {
+            ++i;
+            if (i <= len && cuts[n_cuts - 1] != i && n_cuts < max_cuts)
+                cuts[n_cuts++] = i;
+            continue;
+        }
+        if (ascii_alpha(buffer[i])) {
+            const uint32_t run_start = i;
+            char low_run[kMaxBuffer];
+            uint32_t run_len = 0;
+            while (i < len && ascii_alpha(buffer[i]) && run_len < kMaxBuffer) {
+                low_run[run_len++] = lower_ascii(buffer[i++]);
+            }
+            Segment segs[kMaxSegments];
+            bool comp = false;
+            const uint32_t sc =
+                segment(low_run, run_len, segs, kMaxSegments, &comp);
+            for (uint32_t s = 0; s < sc && n_cuts < max_cuts; ++s) {
+                const uint32_t cut = run_start + segs[s].end;
+                if (cuts[n_cuts - 1] != cut) cuts[n_cuts++] = cut;
+            }
+            if (cuts[n_cuts - 1] != i && n_cuts < max_cuts) cuts[n_cuts++] = i;
+        } else if (buffer[i] >= '0' && buffer[i] <= '9') {
+            while (i < len && ((buffer[i] >= '0' && buffer[i] <= '9') ||
+                               buffer[i] == '.'))
+                ++i;
+            if (cuts[n_cuts - 1] != i && n_cuts < max_cuts) cuts[n_cuts++] = i;
+        } else {
+            i = next_utf8_offset(buffer, len, i);
+            if (cuts[n_cuts - 1] != i && n_cuts < max_cuts) cuts[n_cuts++] = i;
+        }
+    }
+    if (cuts[n_cuts - 1] != len && n_cuts < max_cuts) cuts[n_cuts++] = len;
+    return n_cuts;
+}
+
+uint32_t prev_syllable_offset(const char* buffer, uint32_t len,
+                              uint32_t cursor) {
+    if (cursor == 0 || len == 0) return 0;
+    uint32_t cuts[kMaxSegments * 2];
+    const uint32_t nc =
+        collect_syllable_cuts(buffer, len, cuts, kMaxSegments * 2);
+    uint32_t best = 0;
+    for (uint32_t i = 0; i < nc; ++i) {
+        if (cuts[i] < cursor) best = cuts[i];
+        else break;
+    }
+    return best;
+}
+
+uint32_t next_syllable_offset(const char* buffer, uint32_t len,
+                              uint32_t cursor) {
+    if (cursor >= len) return len;
+    uint32_t cuts[kMaxSegments * 2];
+    const uint32_t nc =
+        collect_syllable_cuts(buffer, len, cuts, kMaxSegments * 2);
+    for (uint32_t i = 0; i < nc; ++i) {
+        if (cuts[i] > cursor) return cuts[i];
+    }
+    return len;
+}
 bool text_is(const char* text, uint32_t len, const char* expected) {
     return text && len == cstr_len(expected) &&
            Frame::equal(text, len, expected, len);
@@ -1364,6 +1471,101 @@ void load_locked(const Frame& frame, LockedPrefix* lp) {
 
 bool g_segment_preedit = false;
 
+/* Reverse-map converted Chinese full-width marks in `src` back to their raw
+ * ASCII keyboard characters so pressing Enter ("上屏编码") commits exact raw
+ * ASCII (e.g. "nihao,shijie!") even after arbitrary mid-preedit cursor edits! */
+uint32_t reverse_fullwidth_to_ascii(const char* src, uint32_t src_len,
+                                    char* dst, uint32_t cap,
+                                    bool* out_had_non_ascii) {
+    uint32_t n = 0;
+    bool had_non_ascii = false;
+    static const struct { const char* utf8; uint8_t ulen; char ascii; } kRev[] = {
+        {"……", 6, '^'}, {"——", 6, '_'},
+        {"，", 3, ','},  {"。", 3, '.'},  {"？", 3, '?'},  {"！", 3, '!'},
+        {"：", 3, ':'},  {"；", 3, ';'},  {"“", 3, '"'},  {"”", 3, '"'},
+        {"‘", 3, '\''}, {"’", 3, '\''}, {"（", 3, '('},  {"）", 3, ')'},
+        {"【", 3, '['},  {"】", 3, ']'},  {"《", 3, '<'},  {"》", 3, '>'},
+        {"、", 3, '\\'}, {"～", 3, '~'},  {"￥", 3, '$'},  {"·", 2, '`'},
+        {"「", 3, '{'},  {"」", 3, '}'},  {"｛", 3, '{'},  {"｝", 3, '}'},
+        {"＠", 3, '@'},  {"＃", 3, '#'},  {"％", 3, '%'},  {"＾", 3, '^'},
+        {"＆", 3, '&'},  {"＊", 3, '*'},  {"－", 3, '-'},  {"＿", 3, '_'},
+        {"＋", 3, '+'},  {"＝", 3, '='},  {"｜", 3, '|'},  {"／", 3, '/'},
+    };
+    uint32_t i = 0;
+    while (i < src_len && n < cap) {
+        const uint8_t b = static_cast<uint8_t>(src[i]);
+        if (b < 0x80) {
+            dst[n++] = src[i++];
+            continue;
+        }
+        had_non_ascii = true;
+        bool matched = false;
+        for (const auto& r : kRev) {
+            if (i + r.ulen <= src_len &&
+                Frame::equal(src + i, r.ulen, r.utf8, r.ulen)) {
+                dst[n++] = r.ascii;
+                i += r.ulen;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            const uint32_t next = next_utf8_offset(src, src_len, i);
+            for (uint32_t k = i; k < next && n < cap; ++k) dst[n++] = src[k];
+            i = next;
+        }
+    }
+    if (out_had_non_ascii) *out_had_non_ascii = had_non_ascii;
+    return n;
+}
+
+uint32_t unlock_last_segment(LockedPrefix* lp, char* buffer, uint32_t* len,
+                             bool sp_active, SpUnits* sp_units) {
+    if (!lp || lp->count == 0) return 0;
+    --lp->count;
+    const uint32_t tl = lp->tlen[lp->count];
+    const uint32_t rl = lp->rlen[lp->count];
+    lp->text_len -= tl;
+    lp->raw_len -= rl;
+    const uint32_t keep =
+        rl + *len <= kMaxBuffer ? *len : (kMaxBuffer > rl ? kMaxBuffer - rl : 0);
+    for (uint32_t i = keep; i > 0; --i)
+        buffer[i - 1 + rl] = buffer[i - 1];
+    for (uint32_t i = 0; i < rl && i < kMaxBuffer; ++i)
+        buffer[i] = lp->raw[lp->raw_len + i];
+    *len = rl + keep;
+
+    if (sp_active && sp_units && lp->typed_len > 0 && lp->ucnt[lp->count] > 0) {
+        const uint32_t kl = lp->klen[lp->count];
+        const uint32_t uc = lp->ucnt[lp->count];
+        lp->typed_len = lp->typed_len >= kl ? (lp->typed_len - kl) : 0;
+        lp->utotal = lp->utotal >= uc ? (lp->utotal - uc) : 0;
+        const uint32_t k_keep =
+            kl + sp_units->typed_len <= kMaxBuffer
+                ? sp_units->typed_len
+                : (kMaxBuffer > kl ? kMaxBuffer - kl : 0);
+        for (uint32_t i = k_keep; i > 0; --i)
+            sp_units->typed[i - 1 + kl] = sp_units->typed[i - 1];
+        for (uint32_t i = 0; i < kl && i < kMaxBuffer; ++i)
+            sp_units->typed[i] = lp->typed[lp->typed_len + i];
+        sp_units->typed_len = kl + k_keep;
+        const uint32_t u_keep =
+            uc + sp_units->count <= kMaxSpUnits
+                ? sp_units->count
+                : (kMaxSpUnits > uc ? kMaxSpUnits - uc : 0);
+        for (uint32_t i = u_keep; i > 0; --i) {
+            sp_units->plen[i - 1 + uc] = sp_units->plen[i - 1];
+            sp_units->klen[i - 1 + uc] = sp_units->klen[i - 1];
+        }
+        for (uint32_t i = 0; i < uc && i < kMaxSpUnits; ++i) {
+            sp_units->plen[i] = lp->uplen[lp->utotal + i];
+            sp_units->klen[i] = lp->uklen[lp->utotal + i];
+        }
+        sp_units->count = uc + u_keep;
+    }
+    return rl;
+}
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, uint32_t cursor,
                     const char* original, uint32_t original_len,
@@ -1374,7 +1576,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     bool sp_active = false,
                     const SpUnits* sp_units = nullptr,
                     const char* sp_half_raw = nullptr,
-                    uint32_t sp_half_raw_len = 0) {
+                    uint32_t sp_half_raw_len = 0,
+                    bool paging_blocked = false) {
     const bool has_sp_pending =
         !commit_phase && sp_half_py && sp_half_py_len > 0 &&
         (len + sp_half_py_len <= kMaxBuffer);
@@ -1398,14 +1601,15 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
 
     char eff_typed[kMaxBuffer];
     uint32_t eff_typed_len = 0;
+    bool had_non_ascii_punct = false;
     if (sp_active) {
         if (sp_units && sp_units->typed_len > 0) {
-            for (uint32_t i = 0;
-                 i < sp_units->typed_len && eff_typed_len < kMaxBuffer; ++i)
-                eff_typed[eff_typed_len++] = sp_units->typed[i];
+            eff_typed_len = reverse_fullwidth_to_ascii(
+                sp_units->typed, sp_units->typed_len, eff_typed, kMaxBuffer,
+                nullptr);
         } else {
-            for (uint32_t i = 0; i < len && eff_typed_len < kMaxBuffer; ++i)
-                eff_typed[eff_typed_len++] = buffer[i];
+            eff_typed_len = reverse_fullwidth_to_ascii(
+                buffer, len, eff_typed, kMaxBuffer, nullptr);
         }
         if (!commit_phase && sp_half_raw && sp_half_raw_len > 0) {
             for (uint32_t i = 0;
@@ -1416,6 +1620,9 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                  i < sp_half_py_len && eff_typed_len < kMaxBuffer; ++i)
                 eff_typed[eff_typed_len++] = sp_half_py[i];
         }
+    } else if (eff_len > 0) {
+        eff_typed_len = reverse_fullwidth_to_ascii(
+            eff_buf, eff_len, eff_typed, kMaxBuffer, &had_non_ascii_punct);
     }
 
     Segment segments[kMaxSegments];
@@ -1424,8 +1631,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     for (uint32_t i = 0; i < eff_len; ++i) lower_buf[i] = lower_ascii(eff_buf[i]);
     uint32_t segment_count =
         segment(lower_buf, eff_len, segments, kMaxSegments, &complete);
-    /* v-mode (v123, v1+2) is not pinyin: show one plain segment instead of
-     * pretending every digit is an incomplete syllable. */
+    /* v-mode (v123, v1+2) or inline punct/digits: show one plain segment. */
     bool plain = true;
     bool has_upper = false;
     for (uint32_t i = 0; i < eff_len; ++i) {
@@ -1453,8 +1659,6 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.map(2u + ((!commit_phase && has_locked) ? 4u : 0u) +
           (has_sp_state ? 3u : 0u) + (has_locked_sp ? 5u : 0u));
     w.key("buf");
-    /* State keeps ONLY completed typed letters (excluding pending Shuangpin half
-     * key), so the 2nd Shuangpin key or Backspace operates cleanly. */
     w.text(original, commit_phase ? 0 : original_len);
     w.key("cur");
     w.u64(commit_phase ? 0 : cursor);
@@ -1498,10 +1702,11 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     }
 
     const uint32_t eff_cursor = has_sp_pending ? eff_len : cursor;
-    const bool emit_typed = sp_active && eff_typed_len > 0;
+    const bool emit_typed =
+        (sp_active || had_non_ascii_punct) && eff_typed_len > 0;
     w.key("workspace");
     w.map(12 + (has_locked ? 2 : 0) + (has_sp_pending ? 2 : 0) +
-          (emit_typed ? 1 : 0));
+          (emit_typed ? 1 : 0) + (paging_blocked ? 1 : 0));
     w.key("raw");
     w.text(eff_buf, eff_len);
     w.key("input");
@@ -1509,6 +1714,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     if (emit_typed) {
         w.key("typed");
         w.text(eff_typed, eff_typed_len);
+    }
+    if (paging_blocked) {
+        w.key("paging_blocked");
+        w.boolean(true);
     }
     w.key("cursor");
     w.u64(eff_cursor);
@@ -1824,7 +2033,40 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     };
 
+    bool paging_blocked = false;
     bool commit_phase = false;
+
+    auto consume_flushed_sp = [&]() {
+        const char* fl_syl = nullptr;
+        uint32_t fl_syl_len = 0;
+        if (!span_text(frame.workspace_value(
+                           "plugin/pime-shuangpin-standard/flushed_syllable"),
+                       &fl_syl, &fl_syl_len) ||
+            fl_syl_len == 0) {
+            return;
+        }
+        const uint32_t prev_len = len;
+        if (!append(buffer, &len, &cursor, fl_syl, fl_syl_len)) return;
+        const uint32_t added_plen = len - prev_len;
+        const char* fl_raw = nullptr;
+        uint32_t fl_raw_len = 0;
+        if (!span_text(frame.workspace_value(
+                           "plugin/pime-shuangpin-standard/flushed_raw"),
+                       &fl_raw, &fl_raw_len) ||
+            fl_raw_len == 0) {
+            fl_raw = fl_syl;
+            fl_raw_len = fl_syl_len;
+        }
+        if (sp_active && sp_units.count < kMaxSpUnits &&
+            sp_units.typed_len + fl_raw_len <= kMaxBuffer && added_plen > 0) {
+            for (uint32_t i = 0; i < fl_raw_len; ++i)
+                sp_units.typed[sp_units.typed_len++] = fl_raw[i];
+            sp_units.plen[sp_units.count] = static_cast<uint8_t>(added_plen);
+            sp_units.klen[sp_units.count] = static_cast<uint8_t>(fl_raw_len);
+            ++sp_units.count;
+        }
+    };
+
     if (is_partial_select) {
         const char* sel_text = nullptr;
         uint32_t sel_len = 0;
@@ -1885,9 +2127,11 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         }
     } else if (is_candidate) {
+        consume_flushed_sp();
         append_sp_syllable();
         commit_phase = true;
     } else if (is_key || is_text) {
+        consume_flushed_sp();
         const bool is_v_calc_buf =
             !sp_active && len > 0 && (buffer[0] == 'v' || buffer[0] == 'V') &&
             (len == 1 || !ascii_alpha(buffer[1]));
@@ -1931,13 +2175,55 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                       &digit_val) &&
             digit_val >= 1 && digit_val <= 9;
 
-        if (text_is(action, action_len, "backspace")) {
+        const char* inline_punct = nullptr;
+        uint32_t inline_punct_len = 0;
+        const bool has_inline_punct =
+            span_text(frame.workspace_value("plugin/pime-punctuation-zh/inline_text"),
+                      &inline_punct, &inline_punct_len) &&
+            inline_punct_len > 0;
+        const char* inline_punct_raw = nullptr;
+        uint32_t inline_punct_raw_len = 0;
+        if (!span_text(frame.workspace_value("plugin/pime-punctuation-zh/inline_raw"),
+                       &inline_punct_raw, &inline_punct_raw_len) ||
+            inline_punct_raw_len == 0) {
+            inline_punct_raw = inline_punct;
+            inline_punct_raw_len = inline_punct_len;
+        }
+
+        const char* ev_txt = nullptr;
+        uint32_t ev_txt_len = 0;
+        const bool has_ev_txt =
+            frame.event_text(&ev_txt, &ev_txt_len) && ev_txt_len == 1;
+        const bool digit_before_cursor =
+            cursor > 0 && cursor <= len &&
+            buffer[cursor - 1] >= '0' && buffer[cursor - 1] <= '9';
+        const bool literal_minus_equal =
+            !is_v_calc_buf && digit_before_cursor && has_ev_txt &&
+            (ev_txt[0] == '-' || ev_txt[0] == '=') &&
+            (text_is(action, action_len, "pageup") ||
+             text_is(action, action_len, "pagedown"));
+
+        if (literal_minus_equal) {
+            if (insert_bytes_at_cursor(buffer, &len, &cursor, ev_txt, 1)) {
+                if (sp_active) {
+                    if (cursor == len && sp_units.count < kMaxSpUnits &&
+                        sp_units.typed_len + 1 <= kMaxBuffer) {
+                        sp_units.typed[sp_units.typed_len++] = ev_txt[0];
+                        sp_units.plen[sp_units.count] = 1;
+                        sp_units.klen[sp_units.count] = 1;
+                        ++sp_units.count;
+                    } else {
+                        sp_units.count = 0;
+                        sp_units.typed_len = 0;
+                    }
+                }
+                handled = true;
+                paging_blocked = true;
+            }
+        } else if (text_is(action, action_len, "backspace")) {
             if (shuangpin_consumed) {
-                /* pime-shuangpin-standard just dropped a pending half syllable. */
                 handled = true;
             } else if (sp_active && sp_units.count > 0 && cursor == len) {
-                /* Pop one completed 2-key Shuangpin syllable in a single Backspace
-                 * instead of requiring 2-6 Backspaces through half-deleted Quanpin. */
                 --sp_units.count;
                 const uint32_t drop_p = sp_units.plen[sp_units.count];
                 const uint32_t drop_k = sp_units.klen[sp_units.count];
@@ -1951,48 +2237,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 sp_units.typed_len = 0;
                 handled = true;
             } else if (lp.count > 0) {
-                --lp.count;
-                const uint32_t tl = lp.tlen[lp.count];
-                const uint32_t rl = lp.rlen[lp.count];
-                lp.text_len -= tl;
-                lp.raw_len -= rl;
-                const uint32_t keep =
-                    rl + len <= kMaxBuffer ? len : (kMaxBuffer > rl ? kMaxBuffer - rl : 0);
-                for (uint32_t i = keep; i > 0; --i)
-                    buffer[i - 1 + rl] = buffer[i - 1];
-                for (uint32_t i = 0; i < rl && i < kMaxBuffer; ++i)
-                    buffer[i] = lp.raw[lp.raw_len + i];
-                len = rl + keep;
+                const uint32_t rl =
+                    unlock_last_segment(&lp, buffer, &len, sp_active, &sp_units);
                 cursor = rl;
-
-                if (sp_active && lp.typed_len > 0 && lp.ucnt[lp.count] > 0) {
-                    const uint32_t kl = lp.klen[lp.count];
-                    const uint32_t uc = lp.ucnt[lp.count];
-                    lp.typed_len = lp.typed_len >= kl ? (lp.typed_len - kl) : 0;
-                    lp.utotal = lp.utotal >= uc ? (lp.utotal - uc) : 0;
-                    const uint32_t k_keep =
-                        kl + sp_units.typed_len <= kMaxBuffer
-                            ? sp_units.typed_len
-                            : (kMaxBuffer > kl ? kMaxBuffer - kl : 0);
-                    for (uint32_t i = k_keep; i > 0; --i)
-                        sp_units.typed[i - 1 + kl] = sp_units.typed[i - 1];
-                    for (uint32_t i = 0; i < kl && i < kMaxBuffer; ++i)
-                        sp_units.typed[i] = lp.typed[lp.typed_len + i];
-                    sp_units.typed_len = kl + k_keep;
-                    const uint32_t u_keep =
-                        uc + sp_units.count <= kMaxSpUnits
-                            ? sp_units.count
-                            : (kMaxSpUnits > uc ? kMaxSpUnits - uc : 0);
-                    for (uint32_t i = u_keep; i > 0; --i) {
-                        sp_units.plen[i - 1 + uc] = sp_units.plen[i - 1];
-                        sp_units.klen[i - 1 + uc] = sp_units.klen[i - 1];
-                    }
-                    for (uint32_t i = 0; i < uc && i < kMaxSpUnits; ++i) {
-                        sp_units.plen[i] = lp.uplen[lp.utotal + i];
-                        sp_units.klen[i] = lp.uklen[lp.utotal + i];
-                    }
-                    sp_units.count = uc + u_keep;
-                }
                 handled = true;
             }
         } else if (text_is(action, action_len, "delete")) {
@@ -2004,23 +2251,59 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         } else if (text_is(action, action_len, "left")) {
             if (len > 0 || lp.count > 0) {
-                if (cursor > 0) --cursor;
+                if (cursor > 0) {
+                    cursor = prev_utf8_offset(buffer, cursor);
+                } else if (lp.count > 0) {
+                    const uint32_t rl = unlock_last_segment(
+                        &lp, buffer, &len, sp_active, &sp_units);
+                    cursor = rl > 0 ? prev_utf8_offset(buffer, rl) : 0;
+                }
                 handled = true;
             }
         } else if (text_is(action, action_len, "right")) {
             if (len > 0 || lp.count > 0) {
-                if (cursor < len) ++cursor;
+                if (cursor < len) cursor = next_utf8_offset(buffer, len, cursor);
+                handled = true;
+            }
+        } else if (text_is(action, action_len, "prev_syllable")) {
+            if (len > 0 || lp.count > 0) {
+                if (cursor > 0) {
+                    cursor = prev_syllable_offset(buffer, len, cursor);
+                } else if (lp.count > 0) {
+                    unlock_last_segment(&lp, buffer, &len, sp_active, &sp_units);
+                    cursor = 0;
+                }
+                handled = true;
+            }
+        } else if (text_is(action, action_len, "next_syllable") ||
+                   text_is(action, action_len, "tab")) {
+            if (len > 0 || lp.count > 0) {
+                if (cursor < len) {
+                    cursor = next_syllable_offset(buffer, len, cursor);
+                } else if (text_is(action, action_len, "tab") && len > 0) {
+                    /* Single-hand Tab cycles cleanly back to syllable 0 at end! */
+                    while (lp.count > 0) {
+                        unlock_last_segment(&lp, buffer, &len, sp_active,
+                                            &sp_units);
+                    }
+                    cursor = 0;
+                }
                 handled = true;
             }
         } else if (text_is(action, action_len, "home")) {
             if (len > 0 || lp.count > 0) {
+                while (lp.count > 0) {
+                    unlock_last_segment(&lp, buffer, &len, sp_active, &sp_units);
+                }
                 cursor = 0;
                 handled = true;
+                paging_blocked = true;
             }
         } else if (text_is(action, action_len, "end")) {
             if (len > 0 || lp.count > 0) {
                 cursor = len;
                 handled = true;
+                paging_blocked = true;
             }
         } else if (text_is(action, action_len, "pageup") ||
                    text_is(action, action_len, "pagedown") ||
@@ -2052,20 +2335,51 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         } else if (shuangpin_consumed) {
             handled = true;
             append_sp_syllable();
+        } else if (has_inline_punct && (len > 0 || lp.count > 0)) {
+            const bool at_end = (cursor == len);
+            if (insert_bytes_at_cursor(buffer, &len, &cursor, inline_punct,
+                                       inline_punct_len)) {
+                if (sp_active) {
+                    if (at_end && sp_units.count < kMaxSpUnits &&
+                        sp_units.typed_len + inline_punct_raw_len <=
+                            kMaxBuffer) {
+                        for (uint32_t i = 0; i < inline_punct_raw_len; ++i)
+                            sp_units.typed[sp_units.typed_len++] =
+                                inline_punct_raw[i];
+                        sp_units.plen[sp_units.count] =
+                            static_cast<uint8_t>(inline_punct_len);
+                        sp_units.klen[sp_units.count] =
+                            static_cast<uint8_t>(inline_punct_raw_len);
+                        ++sp_units.count;
+                    } else {
+                        sp_units.count = 0;
+                        sp_units.typed_len = 0;
+                    }
+                }
+                handled = true;
+            }
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
             if (frame.event_text(&text, &text_len)) {
-                handled = append(buffer, &len, &cursor, text, text_len);
-                if (handled && sp_active && sp_units.count < kMaxSpUnits &&
-                    sp_units.typed_len + text_len <= kMaxBuffer) {
-                    for (uint32_t i = 0; i < text_len; ++i)
-                        sp_units.typed[sp_units.typed_len++] = text[i];
-                    sp_units.plen[sp_units.count] =
-                        static_cast<uint8_t>(text_len);
-                    sp_units.klen[sp_units.count] =
-                        static_cast<uint8_t>(text_len);
-                    ++sp_units.count;
+                const bool at_end = (cursor == len);
+                const bool allow_inline_digit = (len > 0 || lp.count > 0);
+                handled = append(buffer, &len, &cursor, text, text_len,
+                                 allow_inline_digit);
+                if (handled && sp_active) {
+                    if (at_end && sp_units.count < kMaxSpUnits &&
+                        sp_units.typed_len + text_len <= kMaxBuffer) {
+                        for (uint32_t i = 0; i < text_len; ++i)
+                            sp_units.typed[sp_units.typed_len++] = text[i];
+                        sp_units.plen[sp_units.count] =
+                            static_cast<uint8_t>(text_len);
+                        sp_units.klen[sp_units.count] =
+                            static_cast<uint8_t>(text_len);
+                        ++sp_units.count;
+                    } else {
+                        sp_units.count = 0;
+                        sp_units.typed_len = 0;
+                    }
                 }
             }
         }
@@ -2113,20 +2427,22 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     const bool shape_mode =
         !sp_active && len >= 2 && (buffer[0] == 'u' || buffer[0] == '`');
-    bool has_upper = false;
+    bool has_upper_or_non_alpha = false;
     for (uint32_t i = 0; i < len; ++i) {
-        if (buffer[i] >= 'A' && buffer[i] <= 'Z') {
-            has_upper = true;
+        if ((buffer[i] >= 'A' && buffer[i] <= 'Z') ||
+            (!ascii_alpha(buffer[i]) && buffer[i] != '\'')) {
+            has_upper_or_non_alpha = true;
             break;
         }
     }
-    if (g_auto_correct && len > 0 && !shape_mode && !has_upper && sp_half_py_len == 0)
+    if (g_auto_correct && len > 0 && !shape_mode && !has_upper_or_non_alpha &&
+        sp_half_py_len == 0)
         correct(buffer, len, neighbour, neighbour_len, &correction);
 
     return respond(out, cap, out_len, buffer, len, cursor, buffer, len,
                    correction.valid ? &correction : nullptr, handled,
                    commit_phase, &lp, sp_half_py, sp_half_py_len, sp_active,
-                   &sp_units, sp_half_raw, sp_half_raw_len);
+                   &sp_units, sp_half_raw, sp_half_raw_len, paging_blocked);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,

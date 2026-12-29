@@ -7,10 +7,11 @@ description: 全拼默认（桌面 · V4 神经整句 + 百万词库）
 core: ">=1.0.0"
 
 plugins:
-  - { id: pime-keymap-default, role: preprocess }
-  - { id: pime-punctuation-zh, after: pime-keymap-default, role: preprocess }
+  - { id: pime-keymap-default, role: preprocess, settings: { inline_digits: true } }
+  - { id: pime-punctuation-zh, after: pime-keymap-default, role: preprocess,
+      settings: { inline_composing: true } }
   # 保留 preedit 音节分隔、光标编辑与网址模式，纠错由 V4 神经引擎统一接管
-  - { id: pime-pinyin-parse, after: pime-keymap-default, role: parse,
+  - { id: pime-pinyin-parse, after: pime-punctuation-zh, role: parse,
       settings: { auto_correct: false, tap_correct: false, segment_preedit: true } }
   - { id: pime-shape-parse, after: pime-pinyin-parse, role: parse }
   - { id: pime-special-candidates, after: pime-shape-parse, role: translate }

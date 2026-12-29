@@ -361,8 +361,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         keycode == kKeyOemMinus || keycode == kKeyOemPlus ||
         keycode == kKeySubtract || keycode == kKeyAdd;
 
+    bool paging_blocked = false;
+    span_bool(frame.workspace_value("plugin/pime-pinyin-parse/paging_blocked"),
+              &paging_blocked);
+
     bool paging = false;
-    if (is_key && !((v_mode || v_lead) && v_operator_key)) {
+    if (is_key && !paging_blocked && !((v_mode || v_lead) && v_operator_key)) {
         if (same(action, action_len, "pagedown") ||
             same(action, action_len, "down")) {
             if (page < last_page) ++page;
@@ -381,11 +385,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
     reply.page = page;
 
-    const bool is_arrow = same(action, action_len, "left") ||
-                          same(action, action_len, "right");
-    if ((is_key && !paging && !is_arrow) || is_text || is_partial_select)
+    const bool is_cursor_nav =
+        same(action, action_len, "left") ||
+        same(action, action_len, "right") ||
+        same(action, action_len, "home") ||
+        same(action, action_len, "end") ||
+        same(action, action_len, "prev_syllable") ||
+        same(action, action_len, "next_syllable") ||
+        same(action, action_len, "tab");
+    if ((is_key && !paging && !is_cursor_nav) || is_text || is_partial_select)
         reply.page = 0;
-
     bool is_precommit = false;
     frame.event.boolean("precommit", &is_precommit);
     uint64_t host_selected = 0;

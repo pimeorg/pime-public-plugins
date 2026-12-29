@@ -1,6 +1,6 @@
 description: V4 端到端神经整句混拼/中英混输流式解码 + PDI1 百万词库融合、分层逐词选择、拼音英文纠错、模糊音、光标 FIM 与千人千面动态用户词库
 id: pime-neural-context
-version: 2.3.4
+version: 2.4.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 2
@@ -61,6 +61,6 @@ settings:
   - { key: enable_personalization, type: bool, default: true, label: 动态用户词库与个人习惯, description: 实时学习当前用户的私有词库、人名/专名、OOV 英文与上下文习惯，退格即时撤销, scope: general, order: 39 }
   - { key: predict_enabled, type: bool, default: true, label: 光标处无拼音联想, description: 无编码输入时基于光标前后语境预测后续词语（支持句中光标 FIM 补全，点击候选直接上屏）, scope: general, order: 40 }
   - { key: emoji_suggest, type: bool, default: true, label: 常用词表情候选, description: 输入哈哈/谢谢/开心等常用情感词时在第 3 顺位提示对应 Emoji, scope: general, order: 41 }
-  - { key: beam_width, type: int, default: 6, min: 2, max: 10, label: 束搜索宽度, description: 增大宽度可提升极端歧义与混合简拼召回，略增逐键耗时, scope: advanced, order: 42 }
+  - { key: beam_width, type: int, default: 8, min: 2, max: 12, label: 束搜索宽度, description: 增大宽度可提升极端歧义、多整句多样性与混合简拼召回，略增逐键耗时, scope: advanced, order: 42 }
   - { key: max_candidates, type: int, default: 96, min: 10, max: 192, label: 候选数量上限, description: 单次解码输出的最高概率候选词数量（含词库扩展与同音单字）, scope: advanced, order: 43 }
   - { key: temperature_pct, type: int, default: 115, min: 50, max: 250, label: 概率校准温度（%）, description: 首位词概率校准温度（115 = 1.15，默认匹配 V4 校准最优值）, scope: advanced, order: 44 }

@@ -1,18 +1,6 @@
 /*
- * pime-punctuation-zh: decide and emit Chinese punctuation.
- *
- * mode:
- *   - smart (default): read surrounding_before/after from frame.context and
- *     pick full-width for Chinese prose, half-width for strict ASCII formats;
- *   - full: always convert;
- *   - half: never convert (the host types the key as ASCII).
- *
- * Other settings:
- *   - braces:  "{ }" -> full-width braces (default) or corner brackets "「」";
- *   - multi_char: "^" -> "……", "_" -> "——" (multi-character output);
- *   - quotes: chinese (alternating “ ” / ‘ ’) or straight (pass through).
- *
- * State: { quote_open: bool } so quotes alternate across calls.
+ * pime-punctuation-zh: decide and emit Chinese punctuation (idle direct commit
+ * or inline uncommitted composition mixing when `inline_composing` is enabled).
  */
 #include <pime/plugin_api.h>
 
@@ -34,6 +22,7 @@ constexpr uint32_t kScratchBytes = 16384;
 alignas(8) uint8_t g_scratch[kScratchBytes];
 
 bool g_enabled = true;
+bool g_inline_composing = false;
 bool g_chinese_quotes = true;
 enum BraceStyle { kBraceAscii = 0, kBraceCorner = 1, kBraceFullwidth = 2 };
 int g_braces = kBraceAscii;
@@ -96,8 +85,11 @@ bool blocked_action(const char* action, uint32_t len) {
            text_equal(action, len, "pageup") ||
            text_equal(action, len, "pagedown") ||
            text_equal(action, len, "left") || text_equal(action, len, "right") ||
+           text_equal(action, len, "prev_syllable") ||
+           text_equal(action, len, "next_syllable") ||
            text_equal(action, len, "up") || text_equal(action, len, "down") ||
-           text_equal(action, len, "home") || text_equal(action, len, "end");
+           text_equal(action, len, "home") || text_equal(action, len, "end") ||
+           text_equal(action, len, "digit");
 }
 
 bool is_scheme(const char* text, uint32_t len) {
@@ -113,10 +105,115 @@ bool is_url_dot_prefix(const char* text, uint32_t len) {
            text_iequal(text, len, "localhost");
 }
 
+/* Scan UTF-8 buffer for net open/close paired Chinese quotes (“” or ‘’).
+ * Returns 1 if last seen quote is open, 0 if closed, -1 if none seen. */
+int scan_quote_balance(const char* s, uint32_t len, bool single_q) {
+    int state = -1;
+    const uint8_t b2_open = single_q ? 0x98 : 0x9C;
+    const uint8_t b2_close = single_q ? 0x99 : 0x9D;
+    for (uint32_t i = 0; i + 2 < len; ++i) {
+        if (static_cast<uint8_t>(s[i]) == 0xE2 &&
+            static_cast<uint8_t>(s[i + 1]) == 0x80) {
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            if (b2 == b2_open) state = 1;
+            else if (b2 == b2_close) state = 0;
+        }
+    }
+    return state;
+}
+
+/* Build context-aware virtual `before` when typing punctuation inline during
+ * Pinyin/Shuangpin composition: uncommitted Chinese Pinyin maps to a synthetic
+ * CJK anchor ("中") while preserving trailing numbers, operators, versions,
+ * or capitalized English/alphanumeric tokens ("中3" -> "3.14" half-width,
+ * "中iPhone16" -> "iPhone16，" full-width, "GitHub" -> "GitHub." half-width). */
+uint32_t build_inline_virtual_before(const char* doc_before, uint32_t doc_len,
+                                     const char* comp, uint32_t comp_len,
+                                     char* out, uint32_t cap) {
+    uint32_t n = 0;
+    const uint32_t keep_doc = doc_len > 160 ? 160 : doc_len;
+    uint32_t doc_start = doc_len - keep_doc;
+    while (doc_start < doc_len &&
+           (static_cast<uint8_t>(doc_before[doc_start]) & 0xC0) == 0x80) {
+        ++doc_start;
+    }
+    for (uint32_t i = doc_start; i < doc_len && n + 32 < cap; ++i)
+        out[n++] = doc_before[i];
+
+    if (!comp || comp_len == 0) return n;
+
+    /* Pure uppercase-leading ASCII identifier with no preceding CJK in comp
+     * (e.g. "GitHub", "C+", "VSCode") keeps raw ASCII context. */
+    bool has_comp_cjk = false;
+    bool has_lower_lead = false;
+    for (uint32_t i = 0; i < comp_len; ++i) {
+        const uint8_t b = static_cast<uint8_t>(comp[i]);
+        if (b >= 0x80) { has_comp_cjk = true; break; }
+        if (b >= 'a' && b <= 'z') {
+            if (i == 0) has_lower_lead = true;
+        }
+    }
+    const bool is_ver_token =
+        (comp[0] == 'v' || comp[0] == 'V') && comp_len >= 2 &&
+        comp[1] >= '0' && comp[1] <= '9';
+    if ((!has_comp_cjk && !has_lower_lead) || is_ver_token) {
+        for (uint32_t i = 0; i < comp_len && n < cap; ++i)
+            if (comp[i] != '\'') out[n++] = comp[i];
+        return n;
+    }
+
+    /* Extract trailing numeric / operator / brand suffix after Chinese pinyin */
+    uint32_t tail = comp_len;
+    while (tail > 0) {
+        const char c = comp[tail - 1];
+        const bool num_or_op =
+            (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '-' ||
+            c == '/' || c == '\\' || c == '+' || c == '*' || c == '=' ||
+            c == '_' || c == '@' || c == '#';
+        if (!num_or_op) break;
+        --tail;
+    }
+    /* Also include an immediately preceding uppercase/brand token (e.g. "5G",
+     * "Win11", "iPhone16", "PPT") if one touches the caret or trailing digits. */
+    uint32_t brand = tail;
+    bool saw_upper = false;
+    while (brand > 0 && ascii_alpha(comp[brand - 1])) {
+        --brand;
+        if (comp[brand] >= 'A' && comp[brand] <= 'Z') saw_upper = true;
+    }
+    uint32_t keep_from = tail;
+    if (saw_upper && brand > 0) {
+        /* Locate the first uppercase letter (or 'i' before "iPhone"/"iPad"/"iOS") */
+        uint32_t u0 = brand;
+        while (u0 < tail && !(comp[u0] >= 'A' && comp[u0] <= 'Z')) ++u0;
+        if (u0 > brand && comp[u0 - 1] == 'i' &&
+            (comp[u0] == 'P' || comp[u0] == 'O' || comp[u0] == 'M' || comp[u0] == 'C')) {
+            --u0;
+        }
+        keep_from = u0;
+    }
+
+    /* Emit synthetic CJK anchor "\xE4\xB8\xAD" ("中") representing the preceding
+     * uncommitted Chinese Pinyin syllables, followed by any kept suffix. */
+    if (n + 3 <= cap) {
+        out[n++] = '\xE4';
+        out[n++] = '\xB8';
+        out[n++] = '\xAD';
+    }
+    for (uint32_t i = keep_from; i < comp_len && n < cap; ++i) {
+        if (comp[i] != '\'') out[n++] = comp[i];
+    }
+    return n;
+}
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, bool quote,
                     bool quote_valid, bool squote, bool squote_valid,
                     const char* text, uint32_t text_len,
-                    bool handled, bool precommit = false) {
+                    bool handled, bool precommit = false,
+                    const char* inline_text = nullptr,
+                    uint32_t inline_text_len = 0,
+                    const char* inline_raw = nullptr,
+                    uint32_t inline_raw_len = 0) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -132,7 +229,17 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, bool quote,
         w.boolean(squote);
     }
     w.key("workspace");
-    w.map(0);
+    const bool has_inline = inline_text && inline_text_len > 0;
+    const bool has_inline_raw = has_inline && inline_raw && inline_raw_len > 0;
+    w.map((has_inline ? 1u : 0u) + (has_inline_raw ? 1u : 0u));
+    if (has_inline) {
+        w.key("inline_text");
+        w.text(inline_text, inline_text_len);
+    }
+    if (has_inline_raw) {
+        w.key("inline_raw");
+        w.text(inline_raw, inline_raw_len);
+    }
     w.key("handled");
     w.boolean(handled);
     w.key("commands");
@@ -155,6 +262,7 @@ extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = true;
+    g_inline_composing = false;
     g_chinese_quotes = true;
     g_braces = kBraceAscii;
     g_multi_char = true;
@@ -165,6 +273,7 @@ PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     if (!settings.valid) return PIME_OK;
     bool value = true;
     if (settings.boolean("enabled", &value)) g_enabled = value;
+    if (settings.boolean("inline_composing", &value)) g_inline_composing = value;
     if (settings.boolean("multi_char", &value)) g_multi_char = value;
     const char* quotes = nullptr;
     uint32_t quotes_len = 0;
@@ -216,9 +325,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     span_text(frame.workspace_value("plugin/pime-shuangpin-standard/keys"),
               &sp_keys, &sp_keys_len);
 
-    /* A mark typed while a preedit is active must first commit that preedit:
-     * ask the core to replay the key after a synthetic Space commit. */
-    {
+    /* Legacy mode (!g_inline_composing): a mark typed while a preedit is active
+     * first commits that preedit via `precommit`. */
+    if (!g_inline_composing) {
         const char* type = nullptr;
         uint32_t type_len = 0;
         const bool has_type = frame.event.text("type", &type, &type_len);
@@ -302,7 +411,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool has_type = frame.event.text("type", &type, &type_len);
     const bool is_text = has_type && text_equal(type, type_len, "text");
     const bool is_key = has_type && text_equal(type, type_len, "key");
-    if (!g_enabled || (!is_text && !is_key) || g_mode == kHalf)
+    if (!g_enabled || (!is_text && !is_key))
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
                        has_squote, nullptr, 0, false);
 
@@ -331,6 +440,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                        has_squote, nullptr, 0, false);
 
     const char input = raw[0];
+    const bool is_alnum = (input >= 'a' && input <= 'z') ||
+                          (input >= 'A' && input <= 'Z') ||
+                          (input >= '0' && input <= '9');
+    if (is_alnum || static_cast<uint8_t>(input) <= 0x20 ||
+        static_cast<uint8_t>(input) >= 0x7F) {
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
+    }
+
+    const bool inline_now = composing_body && g_inline_composing;
 
     if (composing_body) {
         if (input == '\'' ||
@@ -356,12 +475,21 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     }
 
-    /* smart: the caret's neighbourhood decides; full: always convert. */
-    const char* before = "";
-    uint32_t before_len = 0;
-    if (!frame.context.text("surrounding_before", &before, &before_len)) {
-        before = "";
-        before_len = 0;
+    if (g_mode == kHalf) {
+        if (inline_now) {
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false, false,
+                           raw, 1, raw, 1);
+        }
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
+    }
+
+    const char* doc_before = "";
+    uint32_t doc_before_len = 0;
+    if (!frame.context.text("surrounding_before", &doc_before, &doc_before_len)) {
+        doc_before = "";
+        doc_before_len = 0;
     }
     const char* after = "";
     uint32_t after_len = 0;
@@ -369,12 +497,62 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         after = "";
         after_len = 0;
     }
+
+    char vbefore_buf[512];
+    const char* before = doc_before;
+    uint32_t before_len = doc_before_len;
+    if (inline_now) {
+        uint64_t comp_cur = composition_len;
+        if (frame.root.uint("composition_cursor", &comp_cur) &&
+            comp_cur > composition_len) {
+            comp_cur = composition_len;
+        }
+        before_len = build_inline_virtual_before(
+            doc_before, doc_before_len, composition,
+            static_cast<uint32_t>(comp_cur), vbefore_buf, sizeof(vbefore_buf));
+        before = vbefore_buf;
+
+        /* Reconcile quote open/close state against visible surrounding + active
+         * composition prefix so Backspacing an inline quote stays in sync! */
+        int q_scan = scan_quote_balance(composition,
+                                        static_cast<uint32_t>(comp_cur), false);
+        if (q_scan < 0)
+            q_scan = scan_quote_balance(doc_before, doc_before_len, false);
+        if (q_scan >= 0) quote_open = (q_scan == 1);
+
+        int sq_scan = scan_quote_balance(composition,
+                                         static_cast<uint32_t>(comp_cur), true);
+        if (sq_scan < 0)
+            sq_scan = scan_quote_balance(doc_before, doc_before_len, true);
+        if (sq_scan >= 0) squote_open = (sq_scan == 1);
+    }
+
     auto full_width = [&]() -> bool {
         if (g_mode == kFull) return true;
         const punct::Mark decision =
             punct::decide(input, before, before_len, after, after_len);
         if (decision != punct::kContext) return decision == punct::kFull;
         return punct::prefers_full_width(before, before_len, after, after_len);
+    };
+
+    auto emit_converted = [&](bool nq, bool hq, bool nsq, bool hsq,
+                              const char* conv, uint32_t conv_len) {
+        if (inline_now) {
+            return respond(out, cap, out_len, nq, hq, nsq, hsq, nullptr, 0,
+                           false, false, conv, conv_len, raw, 1);
+        }
+        return respond(out, cap, out_len, nq, hq, nsq, hsq, conv, conv_len,
+                       true);
+    };
+
+    auto emit_half = [&]() {
+        if (inline_now) {
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, nullptr, 0, false, false,
+                           raw, 1, raw, 1);
+        }
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
     };
 
     if (input == '"' || input == '\'') {
@@ -386,16 +564,15 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
              punct::decide(input, before, before_len, after, after_len) !=
                  punct::kHalf);
         if (!g_chinese_quotes || (!full_width() && !allow_close))
-            return respond(out, cap, out_len, quote_open, has_quote,
-                           squote_open, has_squote, nullptr, 0, false);
+            return emit_half();
         if (input == '"') {
             const char* text = quote_open ? "”" : "“";
-            return respond(out, cap, out_len, !quote_open, true, squote_open,
-                           has_squote, text, 3, true);
+            return emit_converted(!quote_open, true, squote_open, has_squote,
+                                  text, 3);
         }
         const char* text = squote_open ? "’" : "‘";
-        return respond(out, cap, out_len, quote_open, has_quote, !squote_open,
-                       true, text, 3, true);
+        return emit_converted(quote_open, has_quote, !squote_open, true, text,
+                              3);
     }
 
     if ((input == '{' || input == '}') && g_braces != kBraceAscii &&
@@ -405,35 +582,32 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             text = input == '{' ? "「" : "」";
         else
             text = input == '{' ? "｛" : "｝";
-        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
-                       has_squote, text, 3, true);
+        return emit_converted(quote_open, has_quote, squote_open, has_squote,
+                              text, 3);
     }
 
     if (g_multi_char && input == '^' && full_width())
-        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
-                       has_squote, "……", 6, true);
+        return emit_converted(quote_open, has_quote, squote_open, has_squote,
+                              "……", 6);
     if (g_multi_char && input == '_' && full_width())
-        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
-                       has_squote, "——", 6, true);
+        return emit_converted(quote_open, has_quote, squote_open, has_squote,
+                              "——", 6);
 
     for (const Mapping& entry : kMappings) {
         if (entry.input != input) continue;
-        if (!full_width())
-            return respond(out, cap, out_len, quote_open, has_quote,
-                           squote_open, has_squote, nullptr, 0, false);
-        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
-                       has_squote, entry.output, cstr_len(entry.output), true);
+        if (!full_width()) return emit_half();
+        return emit_converted(quote_open, has_quote, squote_open, has_squote,
+                              entry.output, cstr_len(entry.output));
     }
     if (g_mode == kFull) {
         for (const Mapping& entry : kFullOnlyMappings) {
             if (entry.input != input) continue;
-            return respond(out, cap, out_len, quote_open, has_quote,
-                           squote_open, has_squote, entry.output,
-                           cstr_len(entry.output), true);
+            return emit_converted(quote_open, has_quote, squote_open,
+                                  has_squote, entry.output,
+                                  cstr_len(entry.output));
         }
     }
-    return respond(out, cap, out_len, quote_open, has_quote, squote_open,
-                   has_squote, nullptr, 0, false);
+    return emit_half();
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
@@ -445,6 +619,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
 
 PIME_EXPORT void pime_shutdown(void) {
     g_enabled = true;
+    g_inline_composing = false;
     g_chinese_quotes = true;
     g_braces = kBraceAscii;
     g_multi_char = true;
