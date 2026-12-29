@@ -21,7 +21,7 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 16384;
+constexpr uint32_t kScratchBytes = 32768;
 /* The host may ask for every candidate at once ("全部"); the page size it
  * passes in context is clamped here. */
 constexpr uint32_t kMaxShown = 4096;
@@ -34,6 +34,7 @@ constexpr uint64_t kKeyOemPlus = 187;
 constexpr uint64_t kKeyOemMinus = 189;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
+char g_combined[2048];
 
 uint32_t g_page_size = 5;
 enum EnterAction { kEnterRaw = 0, kEnterCandidate = 1, kEnterClear = 2 };
@@ -449,7 +450,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         commit = index < total;
     }
 
-    char combined[512];
     const char* text = nullptr;
     uint32_t text_len = 0;
     MapView picked_item;
@@ -457,6 +457,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         picked_item = MapView::of(candidates.at(index));
     }
     if (commit && picked_item.valid && span_str(picked_item.get("text"), &text, &text_len)) {
+        const char* ctext = nullptr;
+        uint32_t ctext_len = 0;
+        if (span_str(picked_item.get("commit_text"), &ctext, &ctext_len) &&
+            ctext_len > 0) {
+            text = ctext;
+            text_len = ctext_len;
+        }
         uint64_t consumed = 0;
         picked_item.uint("consumed", &consumed);
         if (consumed > 0 && has_raw && consumed < raw_len) {
@@ -488,11 +495,21 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
         reply.handled = true;
         reply.command = 3;
-        if (locked_len > 0 && locked_len + text_len <= sizeof(combined)) {
+        if (locked_len > 0) {
             uint32_t n = 0;
-            for (uint32_t i = 0; i < locked_len; ++i) combined[n++] = locked[i];
-            for (uint32_t i = 0; i < text_len; ++i) combined[n++] = text[i];
-            reply.committed = combined;
+            for (uint32_t i = 0; i < locked_len && n < sizeof(g_combined); ++i)
+                g_combined[n++] = locked[i];
+            for (uint32_t i = 0; i < text_len && n < sizeof(g_combined); ++i)
+                g_combined[n++] = text[i];
+            while (n > 0 && n == sizeof(g_combined) &&
+                   (static_cast<uint8_t>(g_combined[n - 1]) & 0xC0) == 0x80) {
+                --n;
+            }
+            if (n > 0 && n == sizeof(g_combined) &&
+                static_cast<uint8_t>(g_combined[n - 1]) >= 0xC0) {
+                --n;
+            }
+            reply.committed = g_combined;
             reply.committed_len = n;
         } else {
             reply.committed = text;
@@ -513,14 +530,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         has_composition) {
         reply.handled = true;
         reply.command = 3;
-        if (locked_len > 0 && locked_len + raw_commit_len <= sizeof(combined)) {
+        if (locked_len > 0) {
             uint32_t n = 0;
-            for (uint32_t i = 0; i < locked_len; ++i) combined[n++] = locked[i];
+            for (uint32_t i = 0; i < locked_len && n < sizeof(g_combined); ++i)
+                g_combined[n++] = locked[i];
             if (has_raw_commit) {
-                for (uint32_t i = 0; i < raw_commit_len; ++i)
-                    combined[n++] = raw_commit[i];
+                for (uint32_t i = 0;
+                     i < raw_commit_len && n < sizeof(g_combined); ++i)
+                    g_combined[n++] = raw_commit[i];
             }
-            reply.committed = combined;
+            reply.committed = g_combined;
             reply.committed_len = n;
         } else {
             reply.committed = has_raw_commit ? raw_commit : locked;

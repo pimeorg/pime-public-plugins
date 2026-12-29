@@ -1,6 +1,6 @@
 description: 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑音节跳光标、内联数字标点与网址模式
 id: pime-pinyin-parse
-version: 1.10.0
+version: 1.10.1
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 3
@@ -21,8 +21,8 @@ limits:
   state_kb: 64
   workspace_kb: 128
   candidates_max: 20
-  scratch_bytes: 16384
-  max_frame_bytes: 65536
+  scratch_bytes: 32768
+  max_frame_bytes: 131072
 budget: { sync_us: 150, async_ms: 20 }
 settings:
   - { key: max_syllables, type: int, default: 8, min: 1, max: 16 }

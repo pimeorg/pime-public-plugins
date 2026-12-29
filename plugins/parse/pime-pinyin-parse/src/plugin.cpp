@@ -29,9 +29,10 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 16384;
-constexpr uint32_t kMaxBuffer = 160;
-constexpr uint32_t kMaxSegments = 40;
+constexpr uint32_t kScratchBytes = 32768;
+constexpr uint32_t kMaxBuffer = 512;
+constexpr uint32_t kMaxSegments = 160;
+constexpr uint32_t kCorrectBuf = 64;
 constexpr uint32_t kMaxMarks = 8;
 /* How many equally-ranked corrected readings are handed to translate. Several
  * single-key readings can tie structurally ("wishi" -> "woshi"/"wushi"); only
@@ -187,7 +188,7 @@ struct EditMark {
 };
 
 struct Correction {
-    char text[kMaxBuffer];
+    char text[kCorrectBuf];
     uint32_t len = 0;
     uint32_t edits_count = 0;
     EditMark edits[kMaxMarks];
@@ -197,7 +198,7 @@ struct Correction {
      * dictionary instead of trusting a dictionary-blind tie-break. */
     uint8_t alt_count = 0;
     uint8_t primary_count = 0;
-    char alts[kMaxAlts][kMaxBuffer];
+    char alts[kMaxAlts][kCorrectBuf];
     uint8_t alt_len[kMaxAlts] = {};
 };
 
@@ -369,13 +370,13 @@ uint8_t rank_of(uint8_t type) {
  * physical evidence; the neighbouring keys alone are not enough evidence. */
 bool neighbour_correction(const char* buffer, uint32_t len, char alt,
                           Correction* out) {
-    if (!ascii_alpha(alt)) return false;
+    if (!ascii_alpha(alt) || len > kCorrectBuf) return false;
     bool found = false;
     uint32_t best_prefix = 0;
     for (uint32_t i = 0; i < len; ++i) {
         if (!ascii_alpha(buffer[i]) || buffer[i] == alt) continue;
         if (i > 0 && buffer[i - 1] == '\'') continue;
-        char candidate[kMaxBuffer];
+        char candidate[kCorrectBuf];
         for (uint32_t k = 0; k < len; ++k) candidate[k] = k == i ? alt : buffer[k];
         if (!fully_segmented(candidate, len)) continue;
         const uint32_t prefix = common_prefix(candidate, buffer, len);
@@ -404,7 +405,7 @@ class CorrectionSearch {
         : orig_(input), len_(len), budget_(budget), neighbour_(neighbour),
           allow_neighbour_(allow_neighbour), tail_merge_only_(tail_merge_only),
           max_syls_(max_syls), min_edit_start_(min_edit_start), best_(best) {
-        for (uint32_t i = 0; i < len && i < kMaxBuffer; ++i)
+        for (uint32_t i = 0; i < len && i < kCorrectBuf; ++i)
             input_[i] = lower_ascii(input[i]);
     }
 
@@ -423,7 +424,7 @@ class CorrectionSearch {
     void emit(uint32_t pos, const char* syllable, uint32_t syl_len,
               uint8_t type, uint32_t mark_start, uint32_t mark_end,
               uint32_t consumed, uint8_t rank = 255) {
-        if (out_len_ + syl_len > kMaxBuffer) return;
+        if (out_len_ + syl_len > kCorrectBuf) return;
         if (type != 0 && edit_count_ >= budget_) return;
         if (type != 0 && mark_start < min_edit_start_) return;
         if (max_syls_ > 0 && syl_count_ + 1 > max_syls_) return;
@@ -448,7 +449,7 @@ class CorrectionSearch {
     void record(uint32_t extra_syls = 0);
 
     void push_alt(const char* s, uint32_t n) {
-        if (n == 0 || n > kMaxBuffer) return;
+        if (n == 0 || n > kCorrectBuf) return;
         for (uint32_t i = 0; i < best_->alt_count; ++i)
             if (best_->alt_len[i] == n &&
                 Frame::equal(best_->alts[i], n, s, n))
@@ -460,7 +461,7 @@ class CorrectionSearch {
     }
 
     void push_runner(const char* s, uint32_t n, uint32_t rank) {
-        if (n == 0 || n > kMaxBuffer) return;
+        if (n == 0 || n > kCorrectBuf) return;
         for (uint32_t i = 0; i < runner_count_; ++i) {
             if (runner_len_[i] == n && Frame::equal(runner_alts_[i], n, s, n)) {
                 if (rank < runner_rank_[i]) runner_rank_[i] = rank;
@@ -492,7 +493,7 @@ class CorrectionSearch {
     }
 
     const char* orig_;
-    char input_[kMaxBuffer + 1] = {};
+    char input_[kCorrectBuf + 1] = {};
     uint32_t len_;
     uint32_t budget_;
     char neighbour_;
@@ -502,7 +503,7 @@ class CorrectionSearch {
     uint32_t min_edit_start_;
     uint32_t boundary_lock_until_ = 0;
     Correction* best_;
-    char out_[kMaxBuffer];
+    char out_[kCorrectBuf];
     uint32_t out_len_ = 0;
     uint32_t syl_count_ = 0;
     EditMark edits_[kMaxMarks];
@@ -516,7 +517,7 @@ class CorrectionSearch {
     uint32_t best_prefix_ = 0;
     uint32_t best_len_ = 0;
     uint32_t runner_count_ = 0;
-    char runner_alts_[kMaxAlts][kMaxBuffer];
+    char runner_alts_[kMaxAlts][kCorrectBuf];
     uint8_t runner_len_[kMaxAlts] = {};
     uint32_t runner_rank_[kMaxAlts] = {};
 };
@@ -1075,12 +1076,12 @@ uint32_t collect_syllable_cuts(const char* buffer, uint32_t len,
         }
         if (ascii_alpha(buffer[i])) {
             const uint32_t run_start = i;
-            char low_run[kMaxBuffer];
+            static char low_run[kMaxBuffer];
             uint32_t run_len = 0;
             while (i < len && ascii_alpha(buffer[i]) && run_len < kMaxBuffer) {
                 low_run[run_len++] = lower_ascii(buffer[i++]);
             }
-            Segment segs[kMaxSegments];
+            static Segment segs[kMaxSegments];
             bool comp = false;
             const uint32_t sc =
                 segment(low_run, run_len, segs, kMaxSegments, &comp);
@@ -1106,7 +1107,7 @@ uint32_t collect_syllable_cuts(const char* buffer, uint32_t len,
 uint32_t prev_syllable_offset(const char* buffer, uint32_t len,
                               uint32_t cursor) {
     if (cursor == 0 || len == 0) return 0;
-    uint32_t cuts[kMaxSegments * 2];
+    static uint32_t cuts[kMaxSegments * 2];
     const uint32_t nc =
         collect_syllable_cuts(buffer, len, cuts, kMaxSegments * 2);
     uint32_t best = 0;
@@ -1120,7 +1121,7 @@ uint32_t prev_syllable_offset(const char* buffer, uint32_t len,
 uint32_t next_syllable_offset(const char* buffer, uint32_t len,
                               uint32_t cursor) {
     if (cursor >= len) return len;
-    uint32_t cuts[kMaxSegments * 2];
+    static uint32_t cuts[kMaxSegments * 2];
     const uint32_t nc =
         collect_syllable_cuts(buffer, len, cuts, kMaxSegments * 2);
     for (uint32_t i = 0; i < nc; ++i) {
@@ -1298,11 +1299,11 @@ pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
     return respond_url(out, cap, out_len, url, len, true, false, false, false,
                        false);
 }
-constexpr uint32_t kMaxLockedText = 192;
+constexpr uint32_t kMaxLockedText = 1024;
 constexpr uint32_t kMaxLockedRaw = kMaxBuffer;
-constexpr uint32_t kMaxLockedSegs = 16;
+constexpr uint32_t kMaxLockedSegs = 64;
 
-constexpr uint32_t kMaxSpUnits = 48;
+constexpr uint32_t kMaxSpUnits = 192;
 
 struct SpUnits {
     char typed[kMaxBuffer];
@@ -1328,6 +1329,13 @@ struct LockedPrefix {
     uint8_t uklen[kMaxSpUnits];
     uint32_t utotal = 0;
 };
+
+char g_url_buf[kMaxUrl];
+char g_main_buf[kMaxBuffer];
+char g_sp_url_probe[kMaxBuffer];
+LockedPrefix g_lp;
+SpUnits g_sp_units;
+Correction g_correction;
 
 void load_sp_units(const Frame& frame, SpUnits* sp) {
     sp->typed_len = 0;
@@ -1581,7 +1589,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     const bool has_sp_pending =
         !commit_phase && sp_half_py && sp_half_py_len > 0 &&
         (len + sp_half_py_len <= kMaxBuffer);
-    char eff_buf[kMaxBuffer];
+    static char eff_buf[kMaxBuffer];
     uint32_t eff_len = 0;
     for (uint32_t i = 0; i < len && eff_len < kMaxBuffer; ++i)
         eff_buf[eff_len++] = buffer[i];
@@ -1590,7 +1598,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             eff_buf[eff_len++] = sp_half_py[i];
     }
 
-    char eff_orig[kMaxBuffer];
+    static char eff_orig[kMaxBuffer];
     uint32_t eff_orig_len = 0;
     for (uint32_t i = 0; i < original_len && eff_orig_len < kMaxBuffer; ++i)
         eff_orig[eff_orig_len++] = original[i];
@@ -1599,7 +1607,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             eff_orig[eff_orig_len++] = sp_half_py[i];
     }
 
-    char eff_typed[kMaxBuffer];
+    static char eff_typed[kMaxBuffer];
     uint32_t eff_typed_len = 0;
     bool had_non_ascii_punct = false;
     if (sp_active) {
@@ -1625,9 +1633,9 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             eff_buf, eff_len, eff_typed, kMaxBuffer, &had_non_ascii_punct);
     }
 
-    Segment segments[kMaxSegments];
+    static Segment segments[kMaxSegments];
     bool complete = false;
-    char lower_buf[kMaxBuffer];
+    static char lower_buf[kMaxBuffer];
     for (uint32_t i = 0; i < eff_len; ++i) lower_buf[i] = lower_ascii(eff_buf[i]);
     uint32_t segment_count =
         segment(lower_buf, eff_len, segments, kMaxSegments, &complete);
@@ -1802,7 +1810,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     if (commit_phase) {
         w.array(0);
     } else if (eff_len > 0 || has_locked) {
-        char comp[kMaxLockedText + kMaxBuffer * 2];
+        static char comp[kMaxLockedText + kMaxBuffer * 2];
         uint32_t comp_len = 0;
         const uint32_t lock_bytes = has_locked ? lp->text_len : 0;
         for (uint32_t i = 0; i < lock_bytes; ++i) comp[comp_len++] = lp->text[i];
@@ -1815,8 +1823,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
             (segment_count >= 2 || (lock_bytes > 0 && eff_len > 0));
 
         uint32_t disp_cursor = lock_bytes + eff_cursor;
-        Segment disp_segs[kMaxSegments];
-
+        static Segment disp_segs[kMaxSegments];
         if (!use_spaced || eff_len == 0) {
             for (uint32_t i = 0; i < eff_len; ++i) comp[comp_len++] = eff_buf[i];
             disp_cursor = lock_bytes + eff_cursor;
@@ -1952,18 +1959,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
-    char url[kMaxUrl];
+    char* url = g_url_buf;
     uint32_t url_len = 0;
     bool url_active = false;
     if (load_url(frame, url, &url_len, &url_active))
         return process_url(frame, out, cap, out_len, url, url_len);
 
-    char buffer[kMaxBuffer];
+    char* buffer = g_main_buf;
     uint32_t len = load_buffer(frame, buffer);
     uint32_t cursor = load_cursor(frame, len);
-    LockedPrefix lp;
+    LockedPrefix& lp = g_lp;
     load_locked(frame, &lp);
-    SpUnits sp_units;
+    SpUnits& sp_units = g_sp_units;
     load_sp_units(frame, &sp_units);
     bool handled = false;
 
@@ -2135,7 +2142,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         const bool is_v_calc_buf =
             !sp_active && len > 0 && (buffer[0] == 'v' || buffer[0] == 'V') &&
             (len == 1 || !ascii_alpha(buffer[1]));
-        char sp_url_probe[kMaxBuffer];
+        char* sp_url_probe = g_sp_url_probe;
         uint32_t sp_url_len = 0;
         if (sp_active && lp.count == 0) {
             for (uint32_t i = 0;
@@ -2175,6 +2182,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                       &digit_val) &&
             digit_val >= 1 && digit_val <= 9;
 
+        const char* inline_digit_txt = nullptr;
+        uint32_t inline_digit_len = 0;
+        const bool has_inline_digit =
+            span_text(frame.workspace_value("plugin/pime-keymap-default/inline_digit"),
+                      &inline_digit_txt, &inline_digit_len) &&
+            inline_digit_len == 1 && inline_digit_txt[0] >= '0' &&
+            inline_digit_txt[0] <= '9';
+
         const char* inline_punct = nullptr;
         uint32_t inline_punct_len = 0;
         const bool has_inline_punct =
@@ -2194,6 +2209,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         uint32_t ev_txt_len = 0;
         const bool has_ev_txt =
             frame.event_text(&ev_txt, &ev_txt_len) && ev_txt_len == 1;
+        uint64_t ev_keycode = 0;
+        frame.event.uint("keycode", &ev_keycode);
         const bool digit_before_cursor =
             cursor > 0 && cursor <= len &&
             buffer[cursor - 1] >= '0' && buffer[cursor - 1] <= '9';
@@ -2202,13 +2219,16 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             (ev_txt[0] == '-' || ev_txt[0] == '=') &&
             (text_is(action, action_len, "pageup") ||
              text_is(action, action_len, "pagedown"));
+        const bool numpad_decimal =
+            !is_v_calc_buf && digit_before_cursor && ev_keycode == 110;
 
-        if (literal_minus_equal) {
-            if (insert_bytes_at_cursor(buffer, &len, &cursor, ev_txt, 1)) {
+        if (literal_minus_equal || numpad_decimal) {
+            const char ch_ins = numpad_decimal ? '.' : ev_txt[0];
+            if (insert_bytes_at_cursor(buffer, &len, &cursor, &ch_ins, 1)) {
                 if (sp_active) {
                     if (cursor == len && sp_units.count < kMaxSpUnits &&
                         sp_units.typed_len + 1 <= kMaxBuffer) {
-                        sp_units.typed[sp_units.typed_len++] = ev_txt[0];
+                        sp_units.typed[sp_units.typed_len++] = ch_ins;
                         sp_units.plen[sp_units.count] = 1;
                         sp_units.klen[sp_units.count] = 1;
                         ++sp_units.count;
@@ -2217,9 +2237,29 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                         sp_units.typed_len = 0;
                     }
                 }
-                handled = true;
-                paging_blocked = true;
             }
+            handled = true;
+            paging_blocked = true;
+        } else if (!is_v_calc_buf && has_inline_digit &&
+                   (len > 0 || lp.count > 0)) {
+            const bool at_end = (cursor == len);
+            if (insert_bytes_at_cursor(buffer, &len, &cursor, inline_digit_txt,
+                                       1)) {
+                if (sp_active) {
+                    if (at_end && sp_units.count < kMaxSpUnits &&
+                        sp_units.typed_len + 1 <= kMaxBuffer) {
+                        sp_units.typed[sp_units.typed_len++] =
+                            inline_digit_txt[0];
+                        sp_units.plen[sp_units.count] = 1;
+                        sp_units.klen[sp_units.count] = 1;
+                        ++sp_units.count;
+                    } else {
+                        sp_units.count = 0;
+                        sp_units.typed_len = 0;
+                    }
+                }
+            }
+            handled = true;
         } else if (text_is(action, action_len, "backspace")) {
             if (shuangpin_consumed) {
                 handled = true;
@@ -2356,8 +2396,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                         sp_units.typed_len = 0;
                     }
                 }
-                handled = true;
             }
+            handled = true;
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
@@ -2380,12 +2420,19 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                         sp_units.count = 0;
                         sp_units.typed_len = 0;
                     }
+                } else if (!handled && (len >= kMaxBuffer) && text_len > 0 &&
+                           (ascii_alpha(text[0]) || text[0] == '\'' ||
+                            (allow_inline_digit && text[0] >= '0' &&
+                             text[0] <= '9'))) {
+                    /* Clamp cleanly at buffer ceiling instead of leaking raw ASCII into host app */
+                    handled = true;
                 }
             }
         }
     }
 
-    Correction correction;
+    Correction& correction = g_correction;
+    correction = Correction{};
     const char* neighbour = nullptr;
     uint32_t neighbour_len = 0;
     frame.event.text("neighbour", &neighbour, &neighbour_len);
@@ -2452,7 +2499,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
     g_soft.count = 0;
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
-    char buffer[kMaxBuffer];
+    char* buffer = g_main_buf;
     const uint32_t len = load_buffer(frame, buffer);
     return respond(out, cap, out_len, buffer, len, load_cursor(frame, len),
                    buffer, len, nullptr, false, false);

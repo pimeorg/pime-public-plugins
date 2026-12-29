@@ -6,7 +6,7 @@ description: 双拼 · 微软（桌面 · V4 神经整句 + 百万词库）
 core: ">=1.0.0"
 
 plugins:
-  - { id: pime-keymap-default, role: preprocess, settings: { inline_digits: true } }
+  - { id: pime-keymap-default, role: preprocess, settings: { inline_digits: false } }
   - { id: pime-shuangpin-standard, after: pime-keymap-default, role: preprocess,
       settings: { scheme: microsoft } }
   - { id: pime-punctuation-zh, after: pime-shuangpin-standard, role: preprocess,

@@ -4,11 +4,11 @@ api: 1
 id: english
 name: 英文
 description: 英文补全（桌面）
-version: 1.0.4
+version: 1.0.5
 chain: english.cbor
 plugins:
-  - { id: pime-keymap-default, version: 1.5.0 }
+  - { id: pime-keymap-default, version: 1.5.1 }
   - { id: pime-english-parse, version: 1.0.4 }
   - { id: pime-english-translate, version: 1.2.3 }
   - { id: pime-clipboard, version: 2.2.3 }
-  - { id: pime-candidates-format, version: 1.7.6 }
+  - { id: pime-candidates-format, version: 1.7.7 }

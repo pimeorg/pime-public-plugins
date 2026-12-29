@@ -23,9 +23,11 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 16384;
-constexpr uint32_t kMaxRawKeys = 96;
+constexpr uint32_t kScratchBytes = 32768;
+constexpr uint32_t kMaxRawKeys = 512;
 alignas(8) uint8_t g_scratch[kScratchBytes];
+char g_keys_buf[kMaxRawKeys];
+char g_all_keys_buf[kMaxRawKeys + 4];
 
 struct FinalEntry {
     char key;
@@ -294,13 +296,12 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
                     const char* raw_pair = nullptr, uint32_t raw_pair_len = 0,
                     const char* flushed_syl = nullptr, uint32_t flushed_syl_len = 0,
                     const char* flushed_raw = nullptr, uint32_t flushed_raw_len = 0) {
-    char all_keys[kMaxRawKeys + 2];
+    char* all_keys = g_all_keys_buf;
     uint32_t all_keys_len = 0;
     for (uint32_t i = 0; i < keys_len && all_keys_len < kMaxRawKeys; ++i)
         all_keys[all_keys_len++] = keys[i];
     if (half && all_keys_len < kMaxRawKeys + 1)
         all_keys[all_keys_len++] = half;
-
     const bool has_flushed = flushed_syl && flushed_syl_len > 0;
     const bool has_flushed_raw = has_flushed && flushed_raw && flushed_raw_len > 0;
 
@@ -397,10 +398,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     char half = 0;
     const bool has_half = load_half(frame, &half);
-    char keys[kMaxRawKeys];
+    char* keys = g_keys_buf;
     uint32_t keys_len = load_keys(frame, keys);
-
-    /* `reset` drops a half-typed syllable without consuming anything. */
     if (frame.is_event("reset"))
         return respond(out, cap, out_len, 0, false, nullptr, 0);
 
@@ -483,8 +482,20 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
     }
 
+    const char* inline_digit = nullptr;
+    uint32_t inline_digit_len = 0;
+    const bool has_inline_digit =
+        span_text(frame.workspace_value("plugin/pime-keymap-default/inline_digit"),
+                  &inline_digit, &inline_digit_len) &&
+        inline_digit_len == 1;
+    if (has_inline_digit && (!text || text_len == 0)) {
+        text = inline_digit;
+        text_len = 1;
+    }
+
     uint64_t modifiers = 0;
-    if (frame.event.uint("modifiers", &modifiers) && (modifiers & ~1ull) != 0) {
+    if (!has_inline_digit && frame.event.uint("modifiers", &modifiers) &&
+        (modifiers & ~1ull) != 0) {
         return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
     }
 
@@ -544,7 +555,7 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
     char half = 0;
     load_half(frame, &half);
-    char keys[kMaxRawKeys];
+    char* keys = g_keys_buf;
     const uint32_t keys_len = load_keys(frame, keys);
     return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
 }

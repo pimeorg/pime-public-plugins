@@ -1,6 +1,6 @@
 description: 候选与组合收尾：展示候选、空格/数字选词、Esc 取消
 id: pime-candidates-format
-version: 1.7.6
+version: 1.7.7
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 2
@@ -21,7 +21,7 @@ limits:
   state_kb: 32
   workspace_kb: 1024
   candidates_max: 4096
-  scratch_bytes: 16384
+  scratch_bytes: 32768
   max_frame_bytes: 1048576
 budget: { sync_us: 50, async_ms: 20 }
 settings:

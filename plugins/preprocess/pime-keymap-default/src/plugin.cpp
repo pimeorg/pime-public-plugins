@@ -93,7 +93,8 @@ const char* candidate_action_for(uint64_t keycode, bool shifted) {
 }
 
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
-                    const char* action, int digit = -1) {
+                    const char* action, int digit = -1,
+                    int inline_digit = -1) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -102,6 +103,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     uint32_t fields = 0;
     if (action) ++fields;
     if (digit >= 0) ++fields;
+    if (inline_digit >= 0 && inline_digit <= 9) ++fields;
     w.map(fields);
     if (action) {
         w.key("action");
@@ -110,6 +112,11 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     if (digit >= 0) {
         w.key("digit");
         w.u64(static_cast<uint64_t>(digit));
+    }
+    if (inline_digit >= 0 && inline_digit <= 9) {
+        char dch[2] = {static_cast<char>('0' + inline_digit), 0};
+        w.key("inline_digit");
+        w.text(dch, 1);
     }
     w.key("handled");
     /* Mapping a key is not consuming it: parse/format decide whether the
@@ -180,11 +187,19 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             return respond(out, cap, out_len,
                            keycode == kKeyLeft ? "prev_syllable" : "next_syllable");
         }
-        /* Alt+1..9 always selects candidates even when inline_digits is enabled. */
-        if (g_number_selects && modifiers == kModAlt &&
-            keycode > kKeyDigitFirst && keycode <= kKeyDigitLast) {
-            return respond(out, cap, out_len, "digit",
-                           static_cast<int>(keycode - kKeyDigitFirst));
+        /* Alt+0..9: when inline_digits is OFF (default, top-row 1..9 selects
+         * candidates), Alt+0..9 inserts digits inline without committing!
+         * When inline_digits is ON, Alt+1..9 selects candidates instead. */
+        if (modifiers == kModAlt &&
+            keycode >= kKeyDigitFirst && keycode <= kKeyDigitLast) {
+            if (!g_inline_digits) {
+                return respond(out, cap, out_len, nullptr, -1,
+                               static_cast<int>(keycode - kKeyDigitFirst));
+            }
+            if (g_number_selects && keycode > kKeyDigitFirst) {
+                return respond(out, cap, out_len, "digit",
+                               static_cast<int>(keycode - kKeyDigitFirst));
+            }
         }
         return respond(out, cap, out_len, nullptr);
     }
@@ -209,22 +224,30 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (!mapped && g_candidate_keys && !ascii_nav_collision)
         mapped = candidate_action_for(keycode, shifted);
     int digit = -1;
-    /* Only 1..9 select candidate slots; '0' is never a candidate label.
-     * When inline_digits is enabled, top-row 0..9 pass through as inline digits
-     * while Numpad 1..9 and Alt+1..9 continue selecting candidates directly. */
-    if (!mapped && !shifted && g_number_selects) {
-        if (!g_inline_digits &&
-            keycode > kKeyDigitFirst && keycode <= kKeyDigitLast &&
-            (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
-            mapped = "digit";
-            digit = static_cast<int>(keycode - kKeyDigitFirst);
-        } else if (keycode >= 97 && keycode <= 105 &&
+    int inline_digit = -1;
+    /* Default (!g_inline_digits): top-row 1..9 selects candidate slots 1..9,
+     * while Numpad 0..9 (96..105), Alt+0..9, and top-row '0' directly mix
+     * inline digits into the active composition without committing!
+     * Optional g_inline_digits mode: top-row 0..9 mixes inline digits while
+     * Numpad 1..9 and Alt+1..9 select candidate slots. */
+    if (!mapped && !shifted) {
+        if (!g_inline_digits) {
+            if (g_number_selects &&
+                keycode > kKeyDigitFirst && keycode <= kKeyDigitLast &&
+                (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
+                mapped = "digit";
+                digit = static_cast<int>(keycode - kKeyDigitFirst);
+            } else if (keycode >= 96 && keycode <= 105 &&
+                       (!has_printable || (text[0] >= '0' && text[0] <= '9'))) {
+                inline_digit = static_cast<int>(keycode - 96);
+            }
+        } else if (g_number_selects && keycode >= 97 && keycode <= 105 &&
                    (!has_printable || (text[0] >= '1' && text[0] <= '9'))) {
             mapped = "digit";
             digit = static_cast<int>(keycode - 97) + 1;
         }
     }
-    return respond(out, cap, out_len, mapped, digit);
+    return respond(out, cap, out_len, mapped, digit, inline_digit);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t*, uint32_t, uint8_t* out,
