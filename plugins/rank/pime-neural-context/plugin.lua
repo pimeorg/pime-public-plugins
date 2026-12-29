@@ -1,4 +1,4 @@
--- pime-neural-context 2.3.0: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.3.4: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes)
@@ -91,6 +91,9 @@ local function get_session(sid, now)
     can_undo = false,
     last_word = "",
     idle_preds = nil,
+    partial_segs = {},
+    prev_locked_len = 0,
+    prev_locked_raw_len = 0,
     ts = now,
   }
   sessions[sid] = st
@@ -273,6 +276,13 @@ local function clear_cache(st)
   st.page_idx = 0
 end
 
+local function reset_partial_segs(st)
+  if not st then return end
+  st.partial_segs = {}
+  st.prev_locked_len = 0
+  st.prev_locked_raw_len = 0
+end
+
 local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
   if type(raw_s) ~= "string" or type(seg_s) ~= "string" then return 0 end
   if raw_cur <= 0 then return 0 end
@@ -335,12 +345,13 @@ local function sync_store_user_dict(clear_first)
   last_usr_ver = pime.store.get("usr_ver") or ""
 end
 
-local function observe_commit(st, keys_str, word, before, after, dom, is_typo)
-  if not session_id or not cfg.enable_personalization then return end
-  if type(word) ~= "string" or #word == 0 then return end
+local function observe_commit(st, keys_str, word, before, after, dom, is_typo, defer_flush)
+  if not session_id or not cfg.enable_personalization then return false end
+  if type(word) ~= "string" or #word == 0 then return false end
   local clean_k = (keys_str or ""):gsub("[^A-Za-z0-9]", "")
   local n_chars = count_utf8_chars(word)
   local prev_w = st and st.last_word or ""
+  local learned = false
   -- Guard user_dict against raw typo spellings and overly long full-sentence keys
   if not is_typo and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
     pime.ml.run(session_id, {
@@ -354,13 +365,15 @@ local function observe_commit(st, keys_str, word, before, after, dom, is_typo)
     })
     if st then st.can_undo = true end
     commit_count = commit_count + 1
-    if commit_count == 1 or (commit_count % 4 == 0) then
+    learned = true
+    if not defer_flush then
       flush_profile()
     end
   else
     if st then st.can_undo = false end
   end
   if st then st.last_word = word end
+  return learned
 end
 
 local init_attempted = false
@@ -370,6 +383,12 @@ local function ensure_session()
   if not cfg.enabled or not pime.ml then return false end
   init_attempted = true
   session_id = pime.ml.load(cfg.model_id)
+  if not session_id and cfg.model_id ~= "ime-v45-engram36m" then
+    session_id = pime.ml.load("ime-v45-engram36m")
+  end
+  if not session_id and cfg.model_id ~= "ime-v4-mid36m" then
+    session_id = pime.ml.load("ime-v4-mid36m")
+  end
   if not session_id and cfg.model_id ~= "ime-v4-mini14m" then
     session_id = pime.ml.load("ime-v4-mini14m")
   end
@@ -764,6 +783,7 @@ function pime.process(input)
 
   if ev_type == "focus" then
     clear_cache(st)
+    reset_partial_segs(st)
     if ev.focused == false then
       clear_rolling(sid)
     end
@@ -772,6 +792,7 @@ function pime.process(input)
   end
   if ev_type == "reset" then
     clear_cache(st)
+    reset_partial_segs(st)
     st.idle_preds = nil
     return out
   end
@@ -831,6 +852,7 @@ function pime.process(input)
   -- 1. Escape cancels composition or hides idle prediction strip
   if ev_type == "key" and action == "escape" then
     clear_cache(st)
+    reset_partial_segs(st)
     st.idle_preds = nil
     if #input_raw == 0 and #locked == 0 then
       clear_rolling(sid)
@@ -926,6 +948,22 @@ function pime.process(input)
   end
 
   -- 5. Active Composition: V4 Standalone End-to-End Streaming Neural + Lexicon Decoder
+  if #locked == 0 then
+    reset_partial_segs(st)
+  elseif #locked > (st.prev_locked_len or 0) and #locked_raw > (st.prev_locked_raw_len or 0) then
+    local seg_w = locked:sub((st.prev_locked_len or 0) + 1)
+    local seg_k = locked_raw:sub((st.prev_locked_raw_len or 0) + 1)
+    if #seg_w > 0 and #seg_k > 0 then
+      st.partial_segs[#st.partial_segs + 1] = { keys = seg_k, text = seg_w }
+    end
+    st.prev_locked_len = #locked
+    st.prev_locked_raw_len = #locked_raw
+  elseif #locked < (st.prev_locked_len or 0) or #locked_raw < (st.prev_locked_raw_len or 0) then
+    reset_partial_segs(st)
+    st.prev_locked_len = #locked
+    st.prev_locked_raw_len = #locked_raw
+  end
+
   if is_v4_backend and (#input_raw > 0 or #locked > 0) then
     st.idle_preds = nil
     if cfg.enable_personalization and pime.store then
@@ -958,10 +996,12 @@ function pime.process(input)
     local opts = compute_opt_flags()
     local ranked = nil
     local seg_preedit = nil
-    if st.cache_ranked and st.cache_raw == input_raw and st.cache_before == eff_before and
-       st.cache_after == after and st.cache_dom == dom and st.cache_opts == opts and
-       ev_type ~= "partial_select" and
-       (commit_slot ~= nil or is_paging or ev_type == "key") then
+    -- Screen-to-commit WYSIWYG lock: Space/digit/click selection and paging MUST always operate on
+    -- the exact candidate list already rendered on screen, even if rolling TTL expired or context shifted.
+    if st.cache_ranked and st.cache_raw == input_raw and ev_type ~= "partial_select" and
+       ((commit_slot ~= nil or is_paging) or
+        (ev_type == "key" and st.cache_before == eff_before and st.cache_after == after and
+         st.cache_dom == dom and st.cache_opts == opts)) then
       ranked = st.cache_ranked
       seg_preedit = st.cache_preedit
     end
@@ -1024,14 +1064,49 @@ function pime.process(input)
         if p_cons >= #input_raw or #input_raw == 0 or ev.precommit == true then
           local full_word = (#locked > 0) and (locked .. picked.text) or picked.text
           local full_keys = (#locked_raw > 0) and (locked_raw .. input_raw) or input_raw
-          observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo)
+          if #locked > 0 and st.partial_segs and #st.partial_segs > 0 then
+            local any_learned = false
+            local cur_b = before
+            for i = 1, #st.partial_segs do
+              local sg = st.partial_segs[i]
+              local nc = count_utf8_chars(sg.text)
+              if nc >= 2 and nc <= 6 then
+                if observe_commit(st, sg.keys, sg.text, cur_b, after, dom, false, true) then
+                  any_learned = true
+                end
+              else
+                st.last_word = sg.text
+              end
+              cur_b = cur_b .. sg.text
+            end
+            if #input_raw > 0 then
+              local tail_nc = count_utf8_chars(picked.text)
+              if tail_nc >= 2 and tail_nc <= 6 then
+                if observe_commit(st, input_raw, picked.text, cur_b, after, dom, picked.is_typo, true) then
+                  any_learned = true
+                end
+              end
+            end
+            if count_utf8_chars(full_word) <= 4 then
+              if observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, true) then
+                any_learned = true
+              end
+            else
+              st.last_word = full_word
+            end
+            if any_learned then flush_profile() end
+          else
+            observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, false)
+          end
           local base = (#before > 0) and before or ""
           set_rolling(sid, base .. full_word, now)
           clear_cache(st)
+          reset_partial_segs(st)
         end
       end
     elseif ev_type == "key" and (action == "enter" or action == "shift") then
       clear_cache(st)
+      reset_partial_segs(st)
       clear_rolling(sid)
     end
     return out
