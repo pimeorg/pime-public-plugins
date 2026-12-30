@@ -291,169 +291,169 @@ local POLY_INIT = {
 local BUILTIN_HUB = {
   -- 1. 动态时间与效率模板 (hub_cat = 1)
   { id = "hub-tpl-date", cat = 1, sub = "template", text = "{{date}}",
-    note = "今日标准日期 (YYYY-MM-DD) · rq riqi date 今天" },
+    note = "今日标准日期 (YYYY-MM-DD)", alias = "rq riqi date 今天" },
   { id = "hub-tpl-datezh", cat = 1, sub = "template", text = "{{date_zh}} {{weekday}}",
-    note = "今日中文日期与星期 · rq zw xingqi 年月日" },
+    note = "今日中文日期与星期", alias = "rq zw xingqi 年月日" },
   { id = "hub-tpl-datetime", cat = 1, sub = "template", text = "{{datetime}}",
-    note = "当前精确日期时间 · sj shijian now 现在" },
+    note = "当前精确日期时间", alias = "sj shijian now 现在" },
   { id = "hub-tpl-iso", cat = 1, sub = "template", text = "{{iso}}",
-    note = "ISO-8601 带时区时间戳 · iso timestamp" },
+    note = "ISO-8601 带时区时间戳", alias = "iso timestamp" },
   { id = "hub-tpl-unix", cat = 1, sub = "template", text = "{{unix}}",
-    note = "当前 Unix 秒级时间戳 · unix epoch ts" },
+    note = "当前 Unix 秒级时间戳", alias = "unix epoch ts" },
   { id = "hub-tpl-uuid", cat = 1, sub = "template", text = "{{uuid}}",
-    note = "每次粘贴生成全新 UUID v4 · uuid guid 随机标识" },
+    note = "每次粘贴生成全新 UUID v4", alias = "uuid guid 随机标识" },
   { id = "hub-tpl-mdcode", cat = 1, sub = "template", text = "```\n{{clipboard}}\n```",
-    note = "Markdown 代码块包裹当前剪贴板 · md code 代码块" },
+    note = "Markdown 代码块包裹当前剪贴板", alias = "md code 代码块" },
   { id = "hub-tpl-mddetails", cat = 1, sub = "template",
     text = "<details>\n<summary>点击展开详情</summary>\n\n{{clipboard}}\n\n</details>",
-    note = "Markdown 折叠面板包裹剪贴板 · md details 折叠" },
+    note = "Markdown 折叠面板包裹剪贴板", alias = "md details 折叠" },
   { id = "hub-tpl-mdlink", cat = 1, sub = "template", text = "[链接说明]({{clipboard}})",
-    note = "Markdown 超链接包裹当前剪贴板网址 · md link 链接" },
+    note = "Markdown 超链接包裹当前剪贴板网址", alias = "md link 链接" },
   { id = "hub-tpl-mdtable", cat = 1, sub = "template",
     text = "| 项目 | 内容 | 说明 |\n| :--- | :--- | :--- |\n| 示例 1 | 数据 | 备注 |\n| 示例 2 | 数据 | 备注 |",
-    note = "Markdown 标准三列表格骨架 · md table 表格" },
+    note = "Markdown 标准三列表格骨架", alias = "md table 表格" },
   { id = "hub-tpl-meeting", cat = 1, sub = "template",
     text = "【会议纪要】{{date}}（{{weekday}}）\n• 会议主题：\n• 参会人员：\n• 核心结论：\n• 待办事项（TODO）：\n  1. ",
-    note = "结构化会议纪要模板 · hyjy huiyi 会议纪要" },
+    note = "结构化会议纪要模板", alias = "hyjy huiyi 会议纪要" },
   { id = "hub-tpl-bug", cat = 1, sub = "template",
     text = "【问题排查反馈】{{datetime}}\n1. 复现步骤：\n2. 预期表现：\n3. 实际表现：\n4. 相关日志 / 现场：\n{{clipboard}}",
-    note = "Bug 提单与排查反馈模板 · bug fankui 问题反馈" },
+    note = "Bug 提单与排查反馈模板", alias = "bug fankui 问题反馈" },
 
   -- 2. 职场沟通与开发高频常用语 (hub_cat = 2)
   { id = "hub-phr-ack", cat = 2, sub = "phrase",
     text = "收到，我马上跟进处理，有进展第一时间同步。",
-    note = "职场回复：收到跟进 · sd shoudao 收到 回复" },
+    note = "职场回复：收到跟进", alias = "sd shoudao 收到 回复" },
   { id = "hub-phr-lgtm", cat = 2, sub = "phrase",
     text = "已仔细核对确认无误，可以按计划推进，辛苦了！",
-    note = "职场回复：核对通过 · qr queren 确认 lgtm" },
+    note = "职场回复：核对通过", alias = "qr queren 确认 lgtm" },
   { id = "hub-phr-busy", cat = 2, sub = "phrase",
     text = "消息已收到，目前正在处理紧急事务，稍后详细回复您。",
-    note = "职场回复：忙碌稍后 · sh shaohou 稍后" },
+    note = "职场回复：忙碌稍后", alias = "sh shaohou 稍后" },
   { id = "hub-phr-mail", cat = 2, sub = "phrase",
     text = "感谢您的耐心审阅与支持，如有任何问题欢迎随时沟通！\n\n此致\n敬礼",
-    note = "商务邮件礼貌落款 · yj youjian 邮件 敬礼" },
+    note = "商务邮件礼貌落款", alias = "yj youjian 邮件 敬礼" },
   { id = "hub-phr-file", cat = 2, sub = "phrase",
     text = "相关资料与附件已整理发送，请查收；如有任何格式或打开问题请随时告知。",
-    note = "附件发送提醒 · fj fujian 附件 查收" },
+    note = "附件发送提醒", alias = "fj fujian 附件 查收" },
   { id = "hub-phr-todo", cat = 2, sub = "phrase",
     text = "- [ ] 待办事项 1\n- [ ] 待办事项 2\n- [x] 已完成事项",
-    note = "Markdown 任务勾选清单 · todo checklist 待办" },
+    note = "Markdown 任务勾选清单", alias = "todo checklist 待办" },
   { id = "hub-phr-feat", cat = 2, sub = "code", lang = "Git",
     text = "feat: ",
-    note = "Git 提交前缀：新功能 · git commit feat" },
+    note = "Git 提交前缀：新功能", alias = "git commit feat" },
   { id = "hub-phr-fix", cat = 2, sub = "code", lang = "Git",
     text = "fix: ",
-    note = "Git 提交前缀：缺陷修复 · git commit fix" },
+    note = "Git 提交前缀：缺陷修复", alias = "git commit fix" },
   { id = "hub-phr-refactor", cat = 2, sub = "code", lang = "Git",
     text = "refactor: ",
-    note = "Git 提交前缀：代码重构 · git commit refactor" },
+    note = "Git 提交前缀：代码重构", alias = "git commit refactor" },
   { id = "hub-phr-pwsh-utf8", cat = 2, sub = "code", lang = "PowerShell",
     text = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; chcp 65001 >$null",
-    note = "PowerShell 终端 UTF-8 防乱码配置 · utf8 powershell 编码 乱码" },
+    note = "PowerShell 终端 UTF-8 防乱码配置", alias = "utf8 powershell 编码 乱码" },
   { id = "hub-phr-pwsh-proxy", cat = 2, sub = "code", lang = "PowerShell",
     text = "$env:HTTP_PROXY=\"http://127.0.0.1:7897\"; $env:HTTPS_PROXY=\"http://127.0.0.1:7897\"; $env:ALL_PROXY=\"socks5://127.0.0.1:7897\"",
-    note = "PowerShell 终端临时代理环境变量 · proxy daili 代理 7897" },
+    note = "PowerShell 终端临时代理环境变量", alias = "proxy daili 代理 7897" },
   { id = "hub-phr-cmd-proxy", cat = 2, sub = "code", lang = "Shell",
     text = "set HTTP_PROXY=http://127.0.0.1:7897&& set HTTPS_PROXY=http://127.0.0.1:7897",
-    note = "CMD 终端临时代理环境变量 · proxy daili cmd 代理" },
+    note = "CMD 终端临时代理环境变量", alias = "proxy daili cmd 代理" },
   { id = "hub-phr-port", cat = 2, sub = "code", lang = "PowerShell",
     text = "Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object LocalAddress,LocalPort,OwningProcess,@{N='Process';E={(Get-Process -Id $_.OwningProcess -EA 0).ProcessName}} -First 25",
-    note = "Windows 监听端口与所属进程速查 · port duankou 端口 进程" },
+    note = "Windows 监听端口与所属进程速查", alias = "port duankou 端口 进程" },
   { id = "hub-phr-pymain", cat = 2, sub = "code", lang = "Python",
     text = "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()",
-    note = "Python 标准脚本骨架 · py python main 模板" },
+    note = "Python 标准脚本骨架", alias = "py python main 模板" },
 
   -- 3. 精选高频排版符号 (hub_cat = 3)
   { id = "hub-sym-rarrow", cat = 3, sub = "symbol", text = "→",
-    note = "右箭头 · yjt jiantou arrow 指引 推导" },
+    note = "右箭头", alias = "yjt jiantou arrow 指引 推导" },
   { id = "hub-sym-larrow", cat = 3, sub = "symbol", text = "←",
-    note = "左箭头 · zjt jiantou arrow" },
+    note = "左箭头", alias = "zjt jiantou arrow" },
   { id = "hub-sym-biarrow", cat = 3, sub = "symbol", text = "↔",
-    note = "双向箭头 · sxjt jiantou arrow 互转" },
+    note = "双向箭头", alias = "sxjt jiantou arrow 互转" },
   { id = "hub-sym-darrow", cat = 3, sub = "symbol", text = "⇒",
-    note = "双线右推导箭头 · tdjt jiantou 蕴含 导出" },
+    note = "双线右推导箭头", alias = "tdjt jiantou 蕴含 导出" },
   { id = "hub-sym-check", cat = 3, sub = "symbol", text = "✓",
-    note = "对勾 / 已完成 · dg duigou gouxuan check" },
+    note = "对勾 / 已完成", alias = "dg duigou gouxuan check" },
   { id = "hub-sym-cross", cat = 3, sub = "symbol", text = "✕",
-    note = "叉号 / 否定 · ch chahao cross" },
+    note = "叉号 / 否定", alias = "ch chahao cross" },
   { id = "hub-sym-star", cat = 3, sub = "symbol", text = "★",
-    note = "实心五角星 · wjx star 重点 星标" },
+    note = "实心五角星", alias = "wjx star 重点 星标" },
   { id = "hub-sym-bullet", cat = 3, sub = "symbol", text = "•",
-    note = "项目圆点 · yd yuandian bullet 列表" },
+    note = "项目圆点", alias = "yd yuandian bullet 列表" },
   { id = "hub-sym-cquote1", cat = 3, sub = "symbol", text = "「」",
-    note = "直角单引号 · zjyh yinhao kuohao 排版" },
+    note = "直角单引号", alias = "zjyh yinhao kuohao 排版" },
   { id = "hub-sym-cquote2", cat = 3, sub = "symbol", text = "『』",
-    note = "直角双引号 · szjyh yinhao kuohao 排版" },
+    note = "直角双引号", alias = "szjyh yinhao kuohao 排版" },
   { id = "hub-sym-lenticular", cat = 3, sub = "symbol", text = "【】",
-    note = "方头黑括号 · ftkh kuohao 标题 强调" },
+    note = "方头黑括号", alias = "ftkh kuohao 标题 强调" },
   { id = "hub-sym-pm", cat = 3, sub = "symbol", text = "±",
-    note = "正负号 · zfh shuxue 误差" },
+    note = "正负号", alias = "zfh shuxue 误差" },
   { id = "hub-sym-mul", cat = 3, sub = "symbol", text = "×",
-    note = "标准乘号 / 分辨率连接符 · chenghao shuxue 尺寸" },
+    note = "标准乘号 / 分辨率连接符", alias = "chenghao shuxue 尺寸" },
   { id = "hub-sym-div", cat = 3, sub = "symbol", text = "÷",
-    note = "标准除号 · chuhao shuxue" },
+    note = "标准除号", alias = "chuhao shuxue" },
   { id = "hub-sym-approx", cat = 3, sub = "symbol", text = "≈",
-    note = "约等于 · ydy shuxue 大约" },
+    note = "约等于", alias = "ydy shuxue 大约" },
   { id = "hub-sym-neq", cat = 3, sub = "symbol", text = "≠",
-    note = "不等于 · bdy shuxue" },
+    note = "不等于", alias = "bdy shuxue" },
   { id = "hub-sym-leqgeq", cat = 3, sub = "symbol", text = "≤ ≥",
-    note = "小于等于 / 大于等于 · xydy dydy shuxue" },
+    note = "小于等于 / 大于等于", alias = "xydy dydy shuxue" },
   { id = "hub-sym-deg", cat = 3, sub = "symbol", text = "℃",
-    note = "摄氏度 · ssd wendu 温度 单位" },
+    note = "摄氏度", alias = "ssd wendu 温度 单位" },
   { id = "hub-sym-circled", cat = 3, sub = "symbol",
     text = "① ② ③ ④ ⑤ ⑥ ⑦ ⑧ ⑨ ⑩",
-    note = "带圈数字序号 1-10 · dqsz xuhao 序号" },
+    note = "带圈数字序号 1-10", alias = "dqsz xuhao 序号" },
   { id = "hub-sym-arrows", cat = 3, sub = "symbol",
     text = "→ ← ↑ ↓ ↔ ⇒ ⇐ ⇔ ↗ ↘ ➜ ➤ ▸ ▾",
-    note = "常用箭头符号集 · jtdq jiantou 箭头合集" },
+    note = "常用箭头符号集", alias = "jtdq jiantou 箭头合集" },
   { id = "hub-sym-greek", cat = 3, sub = "symbol",
     text = "α β γ δ ε θ λ μ π σ φ ω Δ Σ Ω",
-    note = "常用希腊字母集 · xlzm greek 数学物理" },
+    note = "常用希腊字母集", alias = "xlzm greek 数学物理" },
   { id = "hub-sym-math", cat = 3, sub = "symbol",
     text = "∞ ∑ ∏ √ ∫ ∂ ∇ ∈ ∉ ⊂ ⊃ ∪ ∩ ∀ ∃",
-    note = "高等数学与集合符号集 · sxfh math 微积分" },
+    note = "高等数学与集合符号集", alias = "sxfh math 微积分" },
 
   -- 4. 精选情绪标签颜文字 (hub_cat = 4)
   { id = "hub-kao-cheer", cat = 4, sub = "kaomoji", text = "٩(๑❛ᴗ❛๑)۶",
-    note = "开心欢呼 · kx kaixin huanhu 颜文字" },
+    note = "开心欢呼", alias = "kx kaixin huanhu 颜文字" },
   { id = "hub-kao-smile", cat = 4, sub = "kaomoji", text = "(*^▽^*)",
-    note = "灿烂微笑 · wx weixiao kaixin 颜文字" },
+    note = "灿烂微笑", alias = "wx weixiao kaixin 颜文字" },
   { id = "hub-kao-yay", cat = 4, sub = "kaomoji", text = "(ﾉ>ω<)ﾉ",
-    note = "兴奋撒花 · xf xingfen sahua 颜文字" },
+    note = "兴奋撒花", alias = "xf xingfen sahua 颜文字" },
   { id = "hub-kao-fight", cat = 4, sub = "kaomoji", text = "✧*｡٩(ˊᗜˋ*)و✧*｡",
-    note = "元气加油 / 冲鸭 · jy jiayou qingzhu 颜文字" },
+    note = "元气加油 / 冲鸭", alias = "jy jiayou qingzhu 颜文字" },
   { id = "hub-kao-cute", cat = 4, sub = "kaomoji", text = "(｡・ω・｡)",
-    note = "乖巧卖萌 · gq mm keai 可爱 颜文字" },
+    note = "乖巧卖萌", alias = "gq mm keai 可爱 颜文字" },
   { id = "hub-kao-sweet", cat = 4, sub = "kaomoji", text = "(๑╹◡╹๑)",
-    note = "软萌乖巧 · keai 软萌 颜文字" },
+    note = "软萌乖巧", alias = "keai 软萌 颜文字" },
   { id = "hub-kao-bear", cat = 4, sub = "kaomoji", text = "ʕ•ᴥ•ʔ",
-    note = "呆萌小熊 · xx xiaoxiong bear 颜文字" },
+    note = "呆萌小熊", alias = "xx xiaoxiong bear 颜文字" },
   { id = "hub-kao-cat", cat = 4, sub = "kaomoji", text = "(=^･ω･^=)",
-    note = "可爱猫咪 · mm maomi cat 喵 颜文字" },
+    note = "可爱猫咪", alias = "mm maomi cat 喵 颜文字" },
   { id = "hub-kao-love", cat = 4, sub = "kaomoji", text = "(´,,•ω•,,)♡",
-    note = "喜欢比心 · xh bixin aixin 爱心 颜文字" },
+    note = "喜欢比心", alias = "xh bixin aixin 爱心 颜文字" },
   { id = "hub-kao-shrug1", cat = 4, sub = "kaomoji", text = "╮(╯▽╰)╭",
-    note = "无奈摊手 · wn wunai tanshou 颜文字" },
+    note = "无奈摊手", alias = "wn wunai tanshou 颜文字" },
   { id = "hub-kao-shrug2", cat = 4, sub = "kaomoji", text = "¯\\_(ツ)_/¯",
-    note = "经典耸肩摊手 · sj tanshou shrug 颜文字" },
+    note = "经典耸肩摊手", alias = "sj tanshou shrug 颜文字" },
   { id = "hub-kao-tired", cat = 4, sub = "kaomoji", text = "(´-ω-｀)",
-    note = "疲惫困倦 · kun pibei 叹气 颜文字" },
+    note = "疲惫困倦", alias = "kun pibei 叹气 颜文字" },
   { id = "hub-kao-huh", cat = 4, sub = "kaomoji", text = "(⊙_⊙)?",
-    note = "疑惑发懵 · yh yihuo wenhao 颜文字" },
+    note = "疑惑发懵", alias = "yh yihuo wenhao 颜文字" },
   { id = "hub-kao-cry", cat = 4, sub = "kaomoji", text = "(╥﹏╥)",
-    note = "委屈大哭 · wq weiqu daku ku 颜文字" },
+    note = "委屈大哭", alias = "wq weiqu daku ku 颜文字" },
   { id = "hub-kao-tears", cat = 4, sub = "kaomoji", text = "ಥ_ಥ",
-    note = "感动流泪 · gd liulei ku 颜文字" },
+    note = "感动流泪", alias = "gd liulei ku 颜文字" },
   { id = "hub-kao-bow", cat = 4, sub = "kaomoji", text = "m(_ _)m",
-    note = "诚恳鞠躬感谢 / 拜托 · jg jugong baituo ganxie 颜文字" },
+    note = "诚恳鞠躬感谢 / 拜托", alias = "jg jugong baituo ganxie 颜文字" },
   { id = "hub-kao-hug", cat = 4, sub = "kaomoji", text = "(づ￣ 3￣)づ",
-    note = "热情抱抱 · bb baobao 颜文字" },
+    note = "热情抱抱", alias = "bb baobao 颜文字" },
   { id = "hub-kao-shock", cat = 4, sub = "kaomoji", text = "Σ( ° △ °)",
-    note = "震惊吃惊 · zj zhenjing chijing 颜文字" },
+    note = "震惊吃惊", alias = "zj zhenjing chijing 颜文字" },
   { id = "hub-kao-flip", cat = 4, sub = "kaomoji", text = "(╯°□°）╯︵ ┻━┻",
-    note = "抓狂掀桌 · xz xianzhuo shengqi 颜文字" },
+    note = "抓狂掀桌", alias = "xz xianzhuo shengqi 颜文字" },
   { id = "hub-kao-stare", cat = 4, sub = "kaomoji", text = "ಠ_ಠ",
-    note = "无语凝视 · wy wuyu ningshi 颜文字" },
+    note = "无语凝视", alias = "wy wuyu ningshi 颜文字" },
 }
 
 -- ---- fast percent-encoding lookup tables ----------------------------------
@@ -653,6 +653,34 @@ local function looks_like_path(line)
   return line:match("^[A-Za-z]:[\\/]") ~= nil or line:match("^\\\\[%w_%-%.]+[\\/]") ~= nil
 end
 
+local function is_latex_or_cjk_prose(sample)
+  if sample:find("\\frac{", 1, true) or sample:find("\\sqrt{", 1, true) or
+     sample:find("\\begin{", 1, true) or sample:find("\\end{", 1, true) or
+     sample:find("\\sum", 1, true) or sample:find("\\int", 1, true) or
+     sample:find("\\partial", 1, true) or sample:find("$$", 1, true) then
+    return true
+  end
+  local cjk_chars = 0
+  local ascii_nonspace = 0
+  local i = 1
+  local len = math.min(#sample, 1200)
+  while i <= len do
+    local b = sample:byte(i)
+    if b < 0x80 then
+      if b > 32 then ascii_nonspace = ascii_nonspace + 1 end
+      i = i + 1
+    elseif b >= 0xE0 and b < 0xF0 then
+      cjk_chars = cjk_chars + 1
+      i = i + 3
+    elseif b >= 0xC0 and b < 0xE0 then
+      i = i + 2
+    else
+      i = i + 4
+    end
+  end
+  return cjk_chars >= 12 and cjk_chars * 2 > ascii_nonspace
+end
+
 local function detect_code_language(text, trimmed)
   if (trimmed:sub(1, 1) == "{" and trimmed:sub(-1) == "}") or
      (trimmed:sub(1, 1) == "[" and trimmed:sub(-1) == "]") then
@@ -662,52 +690,90 @@ local function detect_code_language(text, trimmed)
       return "JSON"
     end
   end
-  local head = trimmed:sub(1, 600)
+  local head = trimmed:sub(1, 800)
   local lower = string.lower(head)
   if lower:match("^<!doctype%s+html") or lower:match("^<html") or
-     (head:find("</div", 1, true) or head:find("</span", 1, true)) then
+     lower:match("^<%?xml%s+") or
+     (head:find("</div", 1, true) or head:find("</span", 1, true) or
+      head:find("</script", 1, true)) then
     return "HTML"
   end
   if head:find("#include", 1, true) or head:find("std::", 1, true) or
-     head:find("nullptr", 1, true) or head:find("constexpr ", 1, true) then
+     head:find("nullptr", 1, true) or head:find("constexpr ", 1, true) or
+     head:find("reinterpret_cast<", 1, true) or head:find("static_cast<", 1, true) or
+     head:match("int%s+main%s*%(") then
     return "C++"
   end
   if head:find("fn main(", 1, true) or head:find("pub fn ", 1, true) or
-     head:find("impl ", 1, true) or head:find("let mut ", 1, true) then
+     head:find("impl ", 1, true) or head:find("let mut ", 1, true) or
+     head:find("#[derive(", 1, true) then
     return "Rust"
   end
-  if head:find("package ", 1, true) and head:find("func ", 1, true) or
-     head:find(" := ", 1, true) and head:find("func ", 1, true) then
+  if (head:find("package ", 1, true) and head:find("func ", 1, true)) or
+     (head:find(" := ", 1, true) and head:find("func ", 1, true)) or
+     head:find("fmt.Print", 1, true) then
     return "Go"
   end
-  if head:find("def ", 1, true) and head:find(":", 1, true) or
-     head:find("import ", 1, true) and head:find("from ", 1, true) or
+  if (head:find("def ", 1, true) and head:find("):", 1, true)) or
+     (head:match("def%s+[%w_]+%s*%(") and head:find(":", 1, true)) or
+     (head:find("import ", 1, true) and head:find("from ", 1, true)) or
      head:find("if __name__ ==", 1, true) then
     return "Python"
   end
   if head:find("interface ", 1, true) or head:find("export const ", 1, true) or
+     head:find("export default ", 1, true) or
      head:find("export function ", 1, true) or head:find("console.log(", 1, true) or
-     head:find(" => ", 1, true) then
+     head:find(" => ", 1, true) or head:find("async function ", 1, true) then
     return "JS/TS"
+  end
+  if head:find("local function ", 1, true) or
+     (head:find("local ", 1, true) and (head:find("elseif ", 1, true) or head:find("ipairs(", 1, true))) then
+    return "Lua"
   end
   if lower:match("^%s*select%s+.+%s+from%s+") or
      lower:match("^%s*insert%s+into%s+") or
+     lower:match("^%s*update%s+[%w_]+%s+set%s+") or
      lower:match("^%s*create%s+table%s+") then
     return "SQL"
   end
   if head:find("$env:", 1, true) or head:find("Get-", 1, true) or
-     head:find("Select-Object", 1, true) then
+     head:find("Select-Object", 1, true) or head:find("Where-Object", 1, true) then
     return "PowerShell"
   end
-  if head:match("^#!/bin/") or head:match("^%s*curl%s+%-") or
+  if head:match("^#!/bin/") or head:match("^#!/usr/bin/env%s+") or
+     head:match("^%s*curl%s+%-") or
      head:match("^%s*docker%s+") or head:match("^%s*git%s+[a-z]+%s+") or
      head:match("^%s*cmake%s+%-") then
     return "Shell"
   end
-  if text:find("\n") and (text:find("{", 1, true) or text:find(";", 1, true) or
-                          text:find("function ", 1, true) or text:find("local ", 1, true) or
-                          text:find("return ", 1, true)) then
-    return "Code"
+
+  -- Generic multi-line code fallback: reject LaTeX math and CJK-heavy prose/notes,
+  -- and require >= 2 genuine code-structured lines so prose with `{` or `;` never leaks in.
+  if text:find("\n", 1, true) and not is_latex_or_cjk_prose(head) then
+    local total_lines = 0
+    local code_lines = 0
+    for raw_line in head:gmatch("[^\r\n]+") do
+      local l = raw_line:match("^%s*(.-)%s*$") or ""
+      if l ~= "" then
+        total_lines = total_lines + 1
+        local last = l:sub(-1)
+        if (last == ";" or last == "{" or last == "}") and not l:find("^\\") then
+          code_lines = code_lines + 1
+        elseif l:match("^//") or l:match("^/%*") or l:match("^#define%s+") or
+               l:match("^return%s+") or l:match("^const%s+[%w_]+") or
+               l:match("^let%s+[%w_]+") or l:match("^var%s+[%w_]+") or
+               l:match("^function%s*[%w_]*%(") or l:match("^if%s*%(") or
+               l:match("^for%s*%(") or l:match("^while%s*%(") or
+               l:find(" == ", 1, true) or l:find(" != ", 1, true) or
+               l:find(" -> ", 1, true) then
+          code_lines = code_lines + 1
+        end
+        if total_lines >= 24 then break end
+      end
+    end
+    if code_lines >= 2 and code_lines * 3 >= math.min(total_lines, 12) then
+      return "Code"
+    end
   end
   return nil
 end
@@ -952,6 +1018,7 @@ local function meta_fields(entry, tc, hc, undo_count)
     thumb_file = entry.thumb_file,
     color = entry.color,
     app = settings.source_app and entry.app or "",
+    app_path = (settings.source_app and entry.app_path and entry.app_path ~= "") and entry.app_path or nil,
     fc = entry.file_count and entry.file_count > 0 and entry.file_count or nil,
     time = entry.time and entry.time > 0 and entry.time or nil,
     bytes = entry.bytes and entry.bytes > 0 and entry.bytes or nil,
@@ -1006,12 +1073,20 @@ local function normalize_loaded_entry(item, idx)
     entry.lang = entry.lang or ""
     entry.otp = entry.otp or ""
     entry.hcat = entry.hcat or 0
-    if entry.sub == "plain" and (entry.kind == "text" or entry.kind == "rich") then
+    if (entry.kind == "text" or entry.kind == "rich") and
+       (entry.sub == "plain" or entry.sub == "html" or entry.sub == "rtf" or
+        (entry.sub == "code" and (entry.lang == "" or entry.lang == "Code"))) then
       local probe = entry.text ~= "" and entry.text or (entry.preview or "")
       local sub, lang, otp = classify_text(probe)
-      entry.sub = sub
-      if lang and entry.lang == "" then entry.lang = lang end
-      if otp and entry.otp == "" then entry.otp = otp end
+      if sub ~= "plain" then
+        entry.sub = sub
+        entry.lang = lang or ""
+        if otp and entry.otp == "" then entry.otp = otp end
+      elseif entry.sub == "code" then
+        -- Auto-heal historical prose/math items previously misclassified as generic "Code"
+        entry.sub = "plain"
+        entry.lang = ""
+      end
     end
     if entry.kind == "files" and entry.text ~= "" then
       entry.preview = format_files_preview(entry.text, entry.file_count)
@@ -1124,6 +1199,7 @@ local function build_hub_entries()
       image_file = "", thumb_file = "", color = "",
       app = "百宝箱", app_path = "",
       note = src.note or "",
+      alias = src.alias or "",
       url = "", url_title = "", ocr = "",
       img_w = 0, img_h = 0, file_count = 0,
       time = 0, bytes = #src.text, use = 1, pinned = false,
@@ -1183,13 +1259,13 @@ local function ensure_search_index(entry)
   local tag = tag_of(entry)
   local full = table.concat({
     entry.text or "", entry.preview or "", entry.note or "",
-    entry.app or "", entry.url or "", entry.url_title or "",
-    entry.ocr or "", entry.lang or "", tag or "",
+    entry.alias or "", entry.app or "", entry.url or "",
+    entry.url_title or "", entry.ocr or "", entry.lang or "", tag or "",
   }, "\n")
   entry._search = string.lower(full)
   local compact = table.concat({
-    entry.preview or "", entry.note or "", entry.app or "",
-    entry.url_title or "", entry.ocr or "", tag or "",
+    entry.preview or "", entry.note or "", entry.alias or "",
+    entry.app or "", entry.url_title or "", entry.ocr or "", tag or "",
     truncate_utf8_bytes(entry.text or "", 768),
   }, " ")
   entry._inits, entry._poly = build_initials(compact)
@@ -1280,11 +1356,16 @@ local function remember(fields)
       if settings.secret_mode == "skip" then return end
       entry.secret = true
     end
-    if entry.sub == "plain" or entry.sub == "code" or entry.sub == "" then
+    if entry.sub == "plain" or entry.sub == "html" or entry.sub == "rtf" or
+       entry.sub == "code" or entry.sub == "" then
       local sub, lang, otp = classify_text(probe)
-      if entry.sub == "plain" or entry.sub == "" then entry.sub = sub end
-      if lang and entry.lang == "" then entry.lang = lang end
-      if otp and entry.otp == "" then entry.otp = otp end
+      if sub ~= "plain" then
+        entry.sub = sub
+        if lang and entry.lang == "" then entry.lang = lang end
+        if otp and entry.otp == "" then entry.otp = otp end
+      elseif entry.sub == "" then
+        entry.sub = "plain"
+      end
     end
     if entry.sub == "url" and entry.url == "" then
       entry.url = (probe:match("^%s*(.-)%s*$") or probe)

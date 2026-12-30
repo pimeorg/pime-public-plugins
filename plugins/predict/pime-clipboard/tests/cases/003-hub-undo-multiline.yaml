@@ -56,3 +56,25 @@ steps:
             - { text: "Hello Snippet" }
             - { text: "您的登录验证码为 849201，5分钟内有效" }
             - { text: "#include <vector>\nint main() {\n  return 0;\n}" }
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=prose-latex&kind=text&sub=plain&text=%E5%B9%B3%E9%9D%A2%E5%8A%A8%E9%87%8F%E7%9F%A9%E5%AE%9A%E7%90%86%E5%AE%8C%E6%95%B4%E8%A7%A3%E9%A2%98%E5%A4%A7%E7%BA%B2%0A%E5%85%AC%E5%BC%8F%EF%BC%9A%5Cfrac%7B1%7D%7B2%7Dmv%5E2%3B%20%E6%B3%A8%E6%84%8F%E6%96%B9%E5%90%91&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=rich-py&kind=rich&sub=html&text=def%20solve%28x%29%3A%0A%20%20return%20x%20%2A%202&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 6, filter: 2 }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "def solve(x):\n  return x * 2", comment: "代码·Python" }
+            - { text: "#include <vector>\nint main() {\n  return 0;\n}", comment: "代码·C++" }
+  - event: { type: clipboard, action: 6, filter: 7 }
+    expect: { handled: true }
+  - event: { type: clipboard, action: 3, text: "riqi" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "{{date}}", comment: "模板" }
+
