@@ -17,7 +17,7 @@
 | `parse` | `pime-keymap-default` | `pime-t9-parse` | wasm | 1.0.4 | 九键/14 键：累积键码（1 为音节分隔）并写入 workspace |
 | `parse` | `pime-keymap-default` | `pime-wubi-parse` | wasm | 1.1.4 | 五笔：累积字母码并写入 workspace 供词表翻译 |
 | `predict` | `pime-emoji-suggest` | `pime-clip-code` | wasm | 1.0.2 | 预测：从光标周边/剪贴板提取 4-8 位短信验证码 |
-| `predict` | `pime-clip-code` | `pime-clipboard` | lua | 2.2.3 | 预测：记录剪贴板历史（文本/富文本/图片/文件/OCR），快捷键呼出面板并支持拼音首字母检索 |
+| `predict` | `pime-clip-code` | `pime-clipboard` | lua | 2.4.0 | 预测：智能剪贴板与百宝箱（多行富预览/代码识别/图片OCR/算式与时间戳洞察/动态模板/常用语/符号颜文字），支持双栏预览与拼音首字母检索 |
 | `predict` | `pime-shape-translate` | `pime-emoji-suggest` | wasm | 1.0.2 | 预测：按上下文末词联想表情 |
 | `predict` | `pime-learn-user-dict` | `pime-predict-context` | wasm | 1.3.2 | 预测：用户二元组、接续表、三字搭配、字符搭配、末字续字五档联想 |
 | `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.5.1 | 默认键位：把控制键映射为链内动作，文本键放行 |

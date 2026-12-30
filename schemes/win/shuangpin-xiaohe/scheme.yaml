@@ -3,7 +3,7 @@ api: 1
 id: shuangpin-xiaohe
 name: 双拼 · 小鹤
 description: 小鹤双拼（桌面 · V4 神经整句 + 百万词库）
-version: 2.2.2
+version: 2.2.3
 chain: shuangpin-xiaohe.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.5.1 }
@@ -18,7 +18,7 @@ plugins:
   - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }
-  - { id: pime-clipboard, version: 2.2.3 }
+  - { id: pime-clipboard, version: 2.4.0 }
   - { id: pime-candidates-format, version: 1.7.8 }
   - { id: pime-app-mode, version: 1.0.4 }
   - { id: pime-model-manager, version: 1.0.2 }

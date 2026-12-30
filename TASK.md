@@ -1,5 +1,17 @@
 # TASK
 
+## 本轮：剪贴板与百宝箱 UI、UX 及内容丰富度全方位重构（2026-12-30）
+
+环境：Windows 11 / MSVC + Ninja / NDK WASM / `pime-core` + `pime-public-plugin` + `pime-win`。
+需求：用户反馈当前输入法剪贴板非常难用，要求大幅优化 UI、UX 及其内容的丰富程度。
+
+> 开工前检查：上一轮「V4 端到端神经流式引擎接入与桌面拼音主路径精简」4 项任务已全部勾选；历史遗留「直配候选按预算排序」（4 项）与「CI 接入」（1 项）保持原状，本轮未改动。
+
+- [x] `plugins/predict/pime-clipboard` 升级至 **2.4.0**：补齐 `time` 能力声明并扩容 `max_frame_bytes` 至 512 KB；改为按 UTF-8 字符数而非字节数截断并保留多行缩进与换行预览，文件条目结构化展示文件名与父目录；扩展为 8 类页签（`全部 / 文本 / 代码 / 图片 / 链接 / 文件 / 收藏 / 百宝箱`，全部实时输出计数 `tc`）；精细化语义分类（自动识别编程语言 `lang`、算式 `math`、时间戳 `timestamp`、验证码 `otp`、IP/端点等）；内置 60+ 条「百宝箱」丰富内容库（实时动态模板 `{{date}}`/`{{time}}`/`{{weekday}}`/`{{iso}}`/`{{unix}}`/`{{uuid}}`/`{{clipboard}}`、职场与开发常用语、精选排版符号集、情绪标签化人气颜文字，支持子分类浏览及在「全部」页签按汉字/拼音首字母联合检索）；新增 `op=create` 直接新建条目与 `op=undo` 误删/误清空一键撤销栈
+- [x] 更新 8 个 Windows 方案包（`schemes/win/*/scheme.yaml`）版本钉至 `pime-clipboard@2.4.0`，新增 `003-hub-undo-multiline.yaml` 回归测试，通过 `check_plugins --write-index`、`ctest` 原生测试并重新打包 `dist/schemes`
+- [x] 宿主呼出可靠性与交互重构（`engine_clipboard` / `engine_main` / `clipboard_io` / `settings_*`）：`CopyChordProc` 实时追踪物理修饰键消除 `RegisterHotKey` `err=1409` 冲突漏触发，扩展 `Ctrl+Shift+V` / `Alt+C` 热键、候选框右键入口与设置页「立即呼出面板」按钮；统一独立焦点与 UIPI TSF 回贴双通道，彻底解决无输入框焦点/终端/英文模式下键盘失灵与点击搜索框误触发数字模式的问题；非空搜索词下自然输入 `0-9` 数字，`Space` 预览/展开而非误贴，`Ctrl+V` 粘贴搜索词，`Ctrl+N` 新建常用语，`Ctrl+Z` / 底栏按钮一键撤销删除或清空；新增 `EvaluateClipInsight` 离线智能洞察（动态模板、色彩空间、短信/OCR 验证码、秒/毫秒时间戳、四则/十六进制算式、纯净链接、JWT 与 Base64）及 18 种文本转换工具
+- [x] Direct2D 双栏工作台 UI 重构与全链路验证（`candidate_window` / `pime_win_tests`）：默认 `692 DIP` 主从双栏布局（支持顶栏一键切换 `428 DIP` 紧凑单列），全页签实时角标、百宝箱二级分类胶囊、保留换行的多行文本与等宽代码卡片、宽幅比例图片缩略图与内联 OCR 摘要、结构化文件卡片、日历级相对时间；右侧实时详情检视器内置 Direct2D 代码语法着色、智能衍生结果一键粘贴卡、三格式色彩胶囊、高清图片+可滚动 OCR 框与四键快捷动作栏；扩充 `pime_win_tests` 通过并热重启现网引擎实测
+
 ## 本轮：V4 端到端神经流式引擎接入与桌面拼音主路径精简（2026-12-28）
 
 环境：Windows 11 / MSVC + Ninja / NDK WASM / `pime-core` + `pime-public-plugin` + `pime-win`。

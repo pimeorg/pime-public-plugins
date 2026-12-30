@@ -1,0 +1,58 @@
+name: clipboard-hub-multiline-otp-create-and-undo
+steps:
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=code-1&kind=text&sub=plain&text=%23include%20%3Cvector%3E%0Aint%20main%28%29%20%7B%0A%20%20return%200%3B%0A%7D&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 0, text: "\x1ePIMECLIP1&op=add&id=otp-1&kind=text&sub=plain&text=%E6%82%A8%E7%9A%84%E7%99%BB%E5%BD%95%E9%AA%8C%E8%AF%81%E7%A0%81%E4%B8%BA%20849201%EF%BC%8C5%E5%88%86%E9%92%9F%E5%86%85%E6%9C%89%E6%95%88&use=1" }
+    expect: { handled: false }
+  - event: { type: clipboard, action: 1 }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "您的登录验证码为 849201，5分钟内有效", comment: "验证码 849201" }
+            - { text: "#include <vector>\nint main() {\n  return 0;\n}", comment: "代码·C++" }
+  - event: { type: clipboard, action: 6, filter: 2 }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "#include <vector>\nint main() {\n  return 0;\n}", comment: "代码·C++" }
+  - event: { type: clipboard, action: 6, filter: 7 }
+    expect: { handled: true }
+  - event: { type: clipboard, action: 3, text: "zjyh" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "「」", comment: "符号" }
+  - event: { type: clipboard, action: 6, filter: 0 }
+    expect: { handled: true }
+  - event: { type: clipboard, action: 3, text: "" }
+    expect: { handled: true }
+  - event: { type: clipboard, action: 7, text: "\x1ePIMECLIP1&op=clear_unpinned" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { comment: "" }
+  - event: { type: clipboard, action: 7, text: "\x1ePIMECLIP1&op=undo" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "您的登录验证码为 849201，5分钟内有效", comment: "验证码 849201" }
+            - { text: "#include <vector>\nint main() {\n  return 0;\n}", comment: "代码·C++" }
+  - event: { type: clipboard, action: 7, text: "\x1ePIMECLIP1&op=create&id=custom-1&text=Hello%20Snippet&pinned=1" }
+    expect:
+      handled: true
+      commands:
+        - type: show_candidates
+          items:
+            - { text: "Hello Snippet" }
+            - { text: "您的登录验证码为 849201，5分钟内有效" }
+            - { text: "#include <vector>\nint main() {\n  return 0;\n}" }

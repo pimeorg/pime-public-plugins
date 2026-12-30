@@ -1,5 +1,16 @@
 # pime-public-plugin 进度
 
+## 剪贴板与百宝箱工作台 UI、UX 及内容丰富度重构（2026-12-30）
+
+- **插件 `pime-clipboard` 2.4.0（及 8 个 Windows 方案包升级至 `2.2.3`/`1.0.7`）**：
+  - 补齐 `time` 能力声明并将 `max_frame_bytes` 扩容至 512 KB；改为按 UTF-8 字符安全截断并保留真实换行与代码缩进（`rich_preview`），文件条目结构化展示文件名与父目录。
+  - 扩展为 8 类页签（`全部 / 文本 / 代码 / 图片 / 链接 / 文件 / 收藏 / 百宝箱`），全部页签实时输出 `tc` 计数；自动识别编程语言 `lang`、算式 `math`、时间戳 `timestamp`、验证码 `otp`、IP/端点等细粒度语义标签。
+  - 内置 68 条「百宝箱」内容库（12 条实时动态模板 `{{date}}`/`{{date_zh}}`/`{{time}}`/`{{datetime}}`/`{{weekday}}`/`{{iso}}`/`{{unix}}`/`{{uuid}}`/`{{clipboard}}`、14 条职场与开发常用语、22 组排版/数学/希腊符号集、20 组情绪标签化颜文字），支持 5 个二级分类筛选、汉字/英文/20,902 字拼音首字母联合检索及一键收藏/编辑；新增 `op=create` 新建片段与 `op=undo` 无损撤销栈（最高 24 步，覆盖单删与清空未收藏）。
+- **宿主 `pime-win` UX、智能洞察与 Direct2D 双栏工作台 UI**：
+  - **呼出与输入零死角**：`CopyChordProc` 物理追踪 `Ctrl/Alt/Win/Shift` + `0xFF` 掩码抑制菜单栏/开始菜单误弹，根治 `RegisterHotKey` `err=1409` 漏触发；新增 `Ctrl+Shift+V`/`Alt+C` 热键、候选条右键「打开剪贴板与百宝箱」及设置页「立即呼出面板」（`ClipboardOp::Summon`）；组词中可随时呼出并干净复位；统一 `g_clipboard_session` 独立焦点弹窗与 `g_paste_target_hwnd` + `g_paste_tsf_session` UIPI 安全回贴；点击搜索框聚焦键盘输入（数字模式移至独立胶囊与 `Ctrl+F`，且非空搜索词下直接支持自然输入 `0-9`）；空搜索词下 `Space` 滚动检视器防误贴；支持 `Ctrl+V` 搜词、`Ctrl+N` 新建、`Ctrl+L` 单双栏切换与 `Ctrl+Z` + 磁盘软保留（`g_soft_deleted_ids`）无损撤销。
+  - **离线智能洞察与 18 类文本转换（`clipboard_io`）**：`EvaluateClipInsight` 离线推导动态模板展开、HEX/RGB/HSL 三格式色彩转换、短信与截图 OCR 验证码提取、10s/13ms 时间戳解析、四则/乘方/十六进制算式求值、纯净去追踪 URL、JWT Payload 解码与 Base64 UTF-8 预览；扩展 `PanguSpacing`、`SortUniqueLines`、`NamingCycle`、`MarkdownCode`、`MarkdownQuote`、`ExtractUrls`、`ExtractNumbers` 等共 18 类转换动作。
+  - **Direct2D Fluent 2 双栏工作台（`CandidateWindow`）**：默认 `692 DIP` 主从双栏实时预览（支持一键切回 `428 DIP` 紧凑单列），隔离式顶栏工具区、全页签计数角标、百宝箱二级胶囊、多行 `Consolas` 代码卡片、72×44 宽幅图片缩略图+OCR 摘要、日历级相对时间戳；右侧悬停锁定检视器内置 Direct2D 代码语法高亮、智能洞察一键粘贴卡、三格式可点击色卡、高清大图+可滚动 OCR 框与四键上下文动作栏。
+
 ## 共享 SDK 与全链插件极限低延迟优化（2026-12-27）
 
 - **背景与需求**：用户在 Windows 11 环境下反馈输入法延迟偏高，要求对内核、共享 SDK 及核心插件做全栈极限性能优化，且保持输出逐字节等价。
