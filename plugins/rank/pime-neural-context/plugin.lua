@@ -14,7 +14,7 @@
 
 local cfg = {
   enabled = true,
-  model_id = "ime-v45-engram36m",
+  model_id = "ime-v5-apex-moe50m",
   typo_correction = true,
   en_typo = true,
   fuzzy_zh_z = false,
@@ -402,6 +402,9 @@ local function ensure_session()
   if not cfg.enabled or not pime.ml then return false end
   init_attempted = true
   session_id = pime.ml.load(cfg.model_id)
+  if not session_id and cfg.model_id ~= "ime-v5-apex-moe50m" then
+    session_id = pime.ml.load("ime-v5-apex-moe50m")
+  end
   if not session_id and cfg.model_id ~= "ime-v45-engram36m" then
     session_id = pime.ml.load("ime-v45-engram36m")
   end
@@ -573,10 +576,10 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
   return list
 end
 
-local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangpin_base)
+local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangpin_base, bw_override)
   local temp = (tonumber(cfg.temperature_pct) or 115) / 100.0
   local max_c = tonumber(cfg.max_candidates) or 96
-  local bw = tonumber(cfg.beam_width) or 6
+  local bw = bw_override or (tonumber(cfg.beam_width) or 6)
   local use_u = cfg.enable_personalization and 1 or 0
   local full_len = #input_raw
 
@@ -886,8 +889,9 @@ local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, o
         tail_sb = shuangpin_base - split_e
       end
       local tail_before = trim_tail_utf8((eff_before or "") .. frozen.text, 72)
+      local cont_bw = (#frozen.text >= 18) and math.min(tonumber(cfg.beam_width) or 8, 3) or nil
       local tail_list, tail_pre = decode_v4_candidates(
-        tail_raw, tail_before, after, dom, opts, tail_sb
+        tail_raw, tail_before, after, dom, opts, tail_sb, cont_bw
       )
       local combined_pre = join_seg_preedit(frozen.preedit, tail_pre or tail_raw)
       local list = {}

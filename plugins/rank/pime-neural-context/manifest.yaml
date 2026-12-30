@@ -1,4 +1,4 @@
-description: V4 端到端神经整句混拼/中英混输流式解码 + PDI1 百万词库融合、分层逐词选择、拼音英文纠错、模糊音、光标 FIM 与千人千面动态用户词库
+description: V5 Apex-MoE-50M 端到端神经整句混拼/中英混输流式解码 + 1M PQ16 Engram + 3-Head MTP + PDI1 百万词库融合、分层逐词选择、全串纠错、模糊音、光标 FIM 与千人千面动态用户词库
 id: pime-neural-context
 version: 2.4.1
 abi: { major: 1, minor: 0 }
@@ -18,6 +18,11 @@ assets:
   - jianpin_phrases.tsv
   - en_words.tsv
 models:
+  - id: ime-v5-apex-moe50m
+    path: ime_v5_apex_moe50m_q4.imebin
+    engine: ime@1
+    format: imebin
+    hash: "sha256:f8ee47472a554c8f85a1fcc782742e414747a5bdb0d34552530dc0909207cc91"
   - id: ime-v45-engram36m
     path: ime_v45_engram36m_q4.imebin
     engine: ime@1
@@ -50,7 +55,7 @@ limits:
 budget: { sync_us: 60000, async_ms: 250 }
 settings:
   - { key: enabled, type: bool, default: true, label: V4 神经整句引擎, description: 启用端到端 V4 神经流式解码（整句混拼、百万词库融合、实时中英混输、分层逐词选字、纠错与光标 FIM）, scope: general, order: 30 }
-  - { key: model_id, type: enum, default: ime-v45-engram36m, values: [ime-v45-engram36m, ime-v4-mid36m, ime-v4-mini14m, ime-v4-moe32m], value_labels: ["V4.5 Engram-36M 旗舰记忆版 (35.5 MB, 93.8% 500题)", "V4 Mid-36M 经典蒸馏版 (23.7 MB, 91.6% 500题)", "V4 Mini-14M 轻量蒸馏版 (9.9 MB, 88.0% 500题)", "V4 MoE-32M 极速稀疏版 (19.4 MB, 8.2ms)"], label: V4 模型档位, description: V4.5 Engram-36M（500K PQ16 N-gram 记忆表 + 14.3K 中英整词词表 + 非对称 W8/Q4 STE QAT）综合消歧最高（500题 93.8% / Top-3 99.8%）；Mid-36M 体积更小；Mini-14M 轻量极速, scope: general, order: 31 }
+  - { key: model_id, type: enum, default: ime-v5-apex-moe50m, values: [ime-v5-apex-moe50m, ime-v45-engram36m, ime-v4-mid36m, ime-v4-mini14m, ime-v4-moe32m], value_labels: ["V5 Apex-MoE-50M 极速旗舰版 (51.5 MB, 94.0% 500题 / 3×提速)", "V4.5 Engram-36M 经典记忆版 (35.5 MB, 93.8% 500题)", "V4 Mid-36M 经典蒸馏版 (23.7 MB, 91.6% 500题)", "V4 Mini-14M 轻量蒸馏版 (9.9 MB, 88.0% 500题)", "V4 MoE-32M 轻量稀疏版 (19.4 MB, 8.2ms)"], label: 神经模型档位, description: V5 Apex-MoE-50M（49.3M 稀疏 MoE / 15.4M 激活主干 + 100万行 PQ16 Engram + 16.3K 中英整词表 + 3-Head MTP）综合精度 94.0% / Top-3 100.0%，中英混输与纠错大幅增强且推理提速 3×, scope: general, order: 31 }
   - { key: typo_correction, type: bool, default: true, label: 神经拼音纠错, description: 基于物理 QWERTY 邻键、颠倒、漏键、多键与跨音节颠倒的上下文贝叶斯纠错, scope: general, order: 32 }
   - { key: en_typo, type: bool, default: true, label: 英文拼写纠错, description: 中英混输时自动纠正英文拼写错位（如 pyhton→Python、deubg→debug、reveiw→review）, scope: general, order: 33 }
   - { key: fuzzy_zh_z, type: bool, default: false, label: 模糊音 zh/ch/sh ↔ z/c/s, description: 平翘舌音模糊匹配（默认关闭，开启后由神经上下文消歧）, scope: general, order: 34 }
