@@ -36,6 +36,20 @@ ROOT = Path(__file__).resolve().parent.parent
 CHAINC = ROOT / "tools" / "chainc"
 
 
+def link_or_copy(src: str, dst: str) -> None:
+    p = Path(src)
+    if p.suffix.lower() in {".imebin", ".pdict"} or p.stat().st_size >= 1024 * 1024:
+        try:
+            if Path(dst).exists():
+                Path(dst).unlink()
+            import os
+            os.link(src, dst)
+            return
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--schemes", default=str(ROOT / "schemes" / "win"),
@@ -90,7 +104,8 @@ def main() -> int:
                         "-o", str(out / chain)], check=True)
         for plugin in plugins:
             name = f"pime-plugin-{plugin['id']}-{plugin['version']}"
-            shutil.copytree(packages_dir / name, out / "plugins" / name)
+            shutil.copytree(packages_dir / name, out / "plugins" / name,
+                            copy_function=link_or_copy)
 
         print(f"scheme {scheme_id}: {chain} + {len(plugins)} plugin(s) -> {out}")
     return 0

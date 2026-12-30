@@ -1,0 +1,12 @@
+name: dynamic-buffer-beyond-512-and-inline-append
+settings: { auto_correct: false, tap_correct: false }
+steps:
+  - event: { type: text, text: "jintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiang" }
+  - event: { type: text, text: "jintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiang" }
+  - event: { type: text, text: "jintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiang" }
+  - event: { type: inline_append, text: "6" }
+    expect:
+      handled: true
+      workspace:
+        - { k: raw, v: "jintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiangjintianwomenyiqitaolunrengongzhinengdashidaiyuyinshurufadeweilaifazhanfangxiang6" }
+        - { k: cursor, v: 554 }

@@ -24,10 +24,9 @@ using namespace pimeplug;
 namespace {
 
 constexpr uint32_t kScratchBytes = 32768;
-constexpr uint32_t kMaxRawKeys = 512;
 alignas(8) uint8_t g_scratch[kScratchBytes];
-char g_keys_buf[kMaxRawKeys];
-char g_all_keys_buf[kMaxRawKeys + 4];
+DynBuf<char> g_keys_buf;
+DynBuf<char> g_all_keys_buf;
 
 struct FinalEntry {
     char key;
@@ -261,19 +260,20 @@ bool load_half(const Frame& frame, char* half) {
     return true;
 }
 
-uint32_t load_keys(const Frame& frame, char* keys) {
+uint32_t load_keys(const Frame& frame, DynBuf<char>* keys) {
+    keys->clear();
     MapView state = MapView::of(frame.root.get("state"));
     const char* text = nullptr;
     uint32_t len = 0;
     if (!state.valid || !state.text("keys", &text, &len) || len == 0) return 0;
-    if (len > kMaxRawKeys) len = kMaxRawKeys;
-    for (uint32_t i = 0; i < len; ++i) keys[i] = text[i];
-    return len;
+    if (!keys->assign(text, len)) return 0;
+    return keys->len;
 }
 
-void push_keys(char* keys, uint32_t* keys_len, const char* add, uint32_t add_len) {
-    for (uint32_t i = 0; i < add_len && *keys_len < kMaxRawKeys; ++i) {
-        keys[(*keys_len)++] = add[i];
+void push_keys(DynBuf<char>* keys, uint32_t* keys_len, const char* add,
+               uint32_t add_len) {
+    if (keys->append(add, add_len)) {
+        *keys_len = keys->len;
     }
 }
 
@@ -296,15 +296,13 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len, char half,
                     const char* raw_pair = nullptr, uint32_t raw_pair_len = 0,
                     const char* flushed_syl = nullptr, uint32_t flushed_syl_len = 0,
                     const char* flushed_raw = nullptr, uint32_t flushed_raw_len = 0) {
-    char* all_keys = g_all_keys_buf;
-    uint32_t all_keys_len = 0;
-    for (uint32_t i = 0; i < keys_len && all_keys_len < kMaxRawKeys; ++i)
-        all_keys[all_keys_len++] = keys[i];
-    if (half && all_keys_len < kMaxRawKeys + 1)
-        all_keys[all_keys_len++] = half;
+    g_all_keys_buf.clear();
+    if (keys && keys_len > 0) g_all_keys_buf.append(keys, keys_len);
+    if (half) g_all_keys_buf.push(half);
+    const char* all_keys = g_all_keys_buf.data;
+    const uint32_t all_keys_len = g_all_keys_buf.len;
     const bool has_flushed = flushed_syl && flushed_syl_len > 0;
     const bool has_flushed_raw = has_flushed && flushed_raw && flushed_raw_len > 0;
-
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -398,14 +396,34 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     char half = 0;
     const bool has_half = load_half(frame, &half);
-    char* keys = g_keys_buf;
-    uint32_t keys_len = load_keys(frame, keys);
+    uint32_t keys_len = load_keys(frame, &g_keys_buf);
     if (frame.is_event("reset"))
         return respond(out, cap, out_len, 0, false, nullptr, 0);
 
     /* Partial selection locks completed syllables from pinyin-parse; preserve half. */
     if (frame.is_event("partial_select"))
         return respond(out, cap, out_len, half, false, nullptr, 0);
+
+    if (frame.is_event("inline_append")) {
+        const char* app_txt = nullptr;
+        uint32_t app_len = 0;
+        frame.event_text(&app_txt, &app_len);
+        if (has_half && app_txt && app_len > 0) {
+            char py[4] = {};
+            const uint32_t py_len = half_pinyin_for(half, py);
+            char one[2] = {half, 0};
+            push_keys(&g_keys_buf, &keys_len, one, 1);
+            push_keys(&g_keys_buf, &keys_len, app_txt, app_len);
+            return respond(out, cap, out_len, 0, false, nullptr, 0,
+                           g_keys_buf.data, keys_len, nullptr, 0, py, py_len,
+                           one, 1);
+        }
+        if (app_txt && app_len > 0) {
+            push_keys(&g_keys_buf, &keys_len, app_txt, app_len);
+        }
+        return respond(out, cap, out_len, half, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
+    }
 
     const char* action = nullptr;
     uint32_t action_len = 0;
@@ -420,10 +438,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     if (text_equal(action, action_len, "backspace")) {
         if (has_half)
-            return respond(out, cap, out_len, 0, true, nullptr, 0, keys, keys_len);
+            return respond(out, cap, out_len, 0, true, nullptr, 0,
+                           g_keys_buf.data, keys_len);
         if (keys_len >= 2) keys_len -= 2;
         else keys_len = 0;
-        return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
+        g_keys_buf.len = keys_len;
+        return respond(out, cap, out_len, 0, false, nullptr, 0, g_keys_buf.data,
+                       keys_len);
     }
 
     /* Backward cursor moves flush any pending half syllable into parse buffer
@@ -435,11 +456,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             char py[4] = {};
             const uint32_t py_len = half_pinyin_for(half, py);
             char one[2] = {half, 0};
-            push_keys(keys, &keys_len, one, 1);
-            return respond(out, cap, out_len, 0, false, nullptr, 0, keys,
-                           keys_len, nullptr, 0, py, py_len, one, 1);
+            push_keys(&g_keys_buf, &keys_len, one, 1);
+            return respond(out, cap, out_len, 0, false, nullptr, 0,
+                           g_keys_buf.data, keys_len, nullptr, 0, py, py_len,
+                           one, 1);
         }
-        return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, 0, false, nullptr, 0, g_keys_buf.data,
+                       keys_len);
     }
 
     /* Paging and forward arrow navigation keep a pending half syllable intact. */
@@ -451,7 +474,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         text_equal(action, action_len, "end") ||
         text_equal(action, action_len, "next_syllable") ||
         text_equal(action, action_len, "tab")) {
-        return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, half, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
     }
 
     const char* text = nullptr;
@@ -479,7 +503,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     if (!is_key && !is_text) {
-        return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, half, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
     }
 
     const char* inline_digit = nullptr;
@@ -496,7 +521,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint64_t modifiers = 0;
     if (!has_inline_digit && frame.event.uint("modifiers", &modifiers) &&
         (modifiers & ~1ull) != 0) {
-        return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, half, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
     }
 
     if (!has_half) {
@@ -504,11 +530,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             if (keys_len > 0 && text && text_len == 1 &&
                 static_cast<uint8_t>(text[0]) > 0x20 &&
                 static_cast<uint8_t>(text[0]) < 0x7F) {
-                push_keys(keys, &keys_len, text, 1);
+                push_keys(&g_keys_buf, &keys_len, text, 1);
             }
-            return respond(out, cap, out_len, 0, false, nullptr, 0, keys, keys_len);
+            return respond(out, cap, out_len, 0, false, nullptr, 0,
+                           g_keys_buf.data, keys_len);
         }
-        return respond(out, cap, out_len, text[0], true, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, text[0], true, nullptr, 0,
+                       g_keys_buf.data, keys_len);
     }
 
     if (!is_second_key(text, text_len)) {
@@ -516,35 +544,32 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             char py[4] = {};
             const uint32_t py_len = half_pinyin_for(half, py);
             char one[2] = {half, 0};
-            push_keys(keys, &keys_len, one, 1);
-            return respond(out, cap, out_len, 0, true, py, py_len, keys, keys_len,
-                           one, 1);
+            push_keys(&g_keys_buf, &keys_len, one, 1);
+            return respond(out, cap, out_len, 0, true, py, py_len,
+                           g_keys_buf.data, keys_len, one, 1);
         }
-        /* Non-Shuangpin inline digit or punctuation (e.g. '3', ',', '.', '?', or
-         * ';' in Xiaohe): flush `half` into `flushed_syllable` without marking
-         * `consumed` so punctuation-zh & pinyin-parse append the inline mark or
-         * digit right after `half` (and if punctuation-zh emits `precommit`,
-         * pime-core rolls back frame state cleanly before replaying Space!). */
         if (text && text_len == 1 &&
             static_cast<uint8_t>(text[0]) > 0x20 &&
             static_cast<uint8_t>(text[0]) < 0x7F) {
             char py[4] = {};
             const uint32_t py_len = half_pinyin_for(half, py);
             char one[2] = {half, 0};
-            push_keys(keys, &keys_len, one, 1);
-            push_keys(keys, &keys_len, text, 1);
-            return respond(out, cap, out_len, 0, false, nullptr, 0, keys,
-                           keys_len, nullptr, 0, py, py_len, one, 1);
+            push_keys(&g_keys_buf, &keys_len, one, 1);
+            push_keys(&g_keys_buf, &keys_len, text, 1);
+            return respond(out, cap, out_len, 0, false, nullptr, 0,
+                           g_keys_buf.data, keys_len, nullptr, 0, py, py_len,
+                           one, 1);
         }
-        return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
+        return respond(out, cap, out_len, half, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
     }
 
     char syllable[16];
     const uint32_t syllable_len = compose(half, text[0], syllable);
     char pair[2] = {half, text[0]};
-    push_keys(keys, &keys_len, pair, 2);
-    return respond(out, cap, out_len, 0, true, syllable, syllable_len, keys,
-                   keys_len, pair, 2);
+    push_keys(&g_keys_buf, &keys_len, pair, 2);
+    return respond(out, cap, out_len, 0, true, syllable, syllable_len,
+                   g_keys_buf.data, keys_len, pair, 2);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
@@ -555,13 +580,16 @@ PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
     char half = 0;
     load_half(frame, &half);
-    char* keys = g_keys_buf;
-    const uint32_t keys_len = load_keys(frame, keys);
-    return respond(out, cap, out_len, half, false, nullptr, 0, keys, keys_len);
+    const uint32_t keys_len = load_keys(frame, &g_keys_buf);
+    return respond(out, cap, out_len, half, false, nullptr, 0, g_keys_buf.data,
+                   keys_len);
 }
 
-PIME_EXPORT void pime_shutdown(void) { g_scheme = 0; }
-
+PIME_EXPORT void pime_shutdown(void) {
+    g_scheme = 0;
+    g_keys_buf.release();
+    g_all_keys_buf.release();
+}
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_scratch));
 }

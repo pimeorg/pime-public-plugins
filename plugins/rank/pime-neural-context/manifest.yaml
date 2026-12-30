@@ -1,6 +1,6 @@
 description: V5 Apex-MoE-50M 端到端神经整句混拼/中英混输流式解码 + 1M PQ16 Engram + 3-Head MTP + PDI1 百万词库融合、分层逐词选择、全串纠错、模糊音、光标 FIM 与千人千面动态用户词库
 id: pime-neural-context
-version: 2.4.1
+version: 2.4.2
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 2
@@ -44,14 +44,14 @@ models:
     format: imebin
     hash: "sha256:007aa76d9cce4353e88f1415e484199e4d5eddeb0a67281e9664fcf02b4f23ba"
 limits:
-  memory_mb: 32
-  instructions: 5000000
-  time_ms: 250
-  state_kb: 16
-  workspace_kb: 256
-  store_mb: 8
-  candidates_max: 200
-  max_frame_bytes: 262144
+  memory_mb: 64
+  instructions: 20000000
+  time_ms: 500
+  state_kb: 256
+  workspace_kb: 2048
+  store_mb: 16
+  candidates_max: 2000
+  max_frame_bytes: 2097152
 budget: { sync_us: 60000, async_ms: 250 }
 settings:
   - { key: enabled, type: bool, default: true, label: V4 神经整句引擎, description: 启用端到端 V4 神经流式解码（整句混拼、百万词库融合、实时中英混输、分层逐词选字、纠错与光标 FIM）, scope: general, order: 30 }

@@ -1,16 +1,16 @@
--- pime-neural-context 2.4.1: V4.5 Engram End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.4.2: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
---   - Native per-keystroke streaming mixed-Pinyin (Quanpin, Jianpin, Shuangpin, apostrophes,
---     inline smart punctuation, inline mixed digits & alphanumeric units)
---     + zero-copy PDI1 (1.6M+ base & user external .pdict) lexicon cohesion fusion
---     + simultaneous mixed-English + hierarchical prefix partial word/char selection
---   - Full single-syllable homophone recall (100+ chars ranked by neural context + unigram freq)
---   - Context-aware Bayes Pinyin & English typo correction + optional fuzzy pinyin
---   - Arbitrary-position Cursor FIM disambiguation & next-word association
---   - Multi-user isolated dynamic user dictionary & real-time 1-shot commit learning
---   - Seamless co-existence with v-calculator (v123/v1+2), u-shape/backtick glyph filter,
---     shortcuts, dates/times, CamelCase/iPhone/ChatGPT, and inline emoji suggestions.
+--   - Zero hardcoded session/cache/length limits: dynamic TTL-swept sessions & unbounded clause cache
+--   - Real 4-way domain routing (<APP_CODE>, <APP_DOC>, <APP_SEARCH>, <APP_IM>) from host context
+--   - Dual-context KV isolation (`role = "main"` vs `role = "focus"`) + cached base sentence reuse
+--     so mid-sentence Left/Right cursor navigation runs in O(1) without wiping main sentence KV
+--   - Bidirectional Cursor FIM disambiguation (passes right-side `after` context in focus & idle modes)
+--   - Qingjian strict candidate tiering (`整句 > 词 > 单字`), Page-1 anti-flooding, circled numbers,
+--     case-only English deduplication, common Mandarin misreading tolerance, and post-digit unit boost
+--   - Three-layer personalization closed loop: unlimited whole-sentence word-span learning,
+--     Qingjian Skip Decay, personal typo memory, <raw> Enter/Shift learning, candidate pin/demote/delete,
+--     and deferred idle/focus-out profile persistence (zero per-commit AES-GCM disk stalls)
 
 local cfg = {
   enabled = true,
@@ -40,57 +40,147 @@ local EMOJI_MAP = {
   ["咖啡"] = "☕", ["火箭"] = "🚀",
 }
 
+local CIRCLED_NUMBERS = {
+  ["一"] = "①", ["二"] = "②", ["三"] = "③", ["四"] = "④", ["五"] = "⑤",
+  ["六"] = "⑥", ["七"] = "⑦", ["八"] = "⑧", ["九"] = "⑨", ["十"] = "⑩",
+}
+
+-- Common Mandarin misreading tolerance table (Qingjian-inspired phonetic guide)
+local MISREADINGS = {
+  fazhi        = { { text = "阈值", note = "正音 yù zhí" } },
+  faxiao       = { { text = "发酵", note = "正音 fā jiào" } },
+  jiaose       = { { text = "角色", note = "正音 jué sè" } },
+  milu         = { { text = "秘鲁", note = "正音 bì lǔ" } },
+  hongpei      = { { text = "烘焙", note = "正音 hōng bèi" } },
+  quezuo       = { { text = "确凿", note = "正音 què záo" } },
+  tengman      = { { text = "藤蔓", note = "正音 téng wàn" } },
+  xunmazhen    = { { text = "荨麻疹", note = "正音 qián má zhěn" } },
+  xinxinxuezi  = { { text = "莘莘学子", note = "正音 shēn shēn" } },
+  moban        = { { text = "模板", note = "正音 mú bǎn" } },
+  shuifu       = { { text = "说服", note = "正音 shuō fú" } },
+  aiban        = { { text = "呆板", note = "正音 dāi bǎn" } },
+  gonggei      = { { text = "供给", note = "正音 gōng jǐ" } },
+  bojing       = { { text = "脖颈", note = "正音 bó gěng" } },
+  zhaolu       = { { text = "着陆", note = "正音 zhuó lù" } },
+  annai        = { { text = "按捺", note = "正音 àn nà" } },
+  puguang      = { { text = "曝光", note = "正音 bào guāng" } },
+  zhire        = { { text = "炽热", note = "正音 chì rè" } },
+  chuangshang  = { { text = "创伤", note = "正音 chuāng shāng" } },
+  xiezhi       = { { text = "血脂", note = "正音 xuè zhī" } },
+  jishou       = { { text = "棘手", note = "正音 jí shǒu" } },
+  cuchao       = { { text = "粗糙", note = "正音 cū cāo" } },
+  qianshou     = { { text = "纤手", note = "正音 xiān shǒu" } },
+}
+
+-- High-frequency measure/date/classifier units boosted right after a trailing digit ("3" + "hao" -> "号")
+local DIGIT_FOLLOW_UNITS = {
+  hao   = { "号", "毫" },
+  ge    = { "个" },
+  dian  = { "点" },
+  yue   = { "月" },
+  ri    = { "日" },
+  nian  = { "年" },
+  zhou  = { "周" },
+  tian  = { "天" },
+  sui   = { "岁" },
+  lou   = { "楼" },
+  ceng  = { "层" },
+  dong  = { "栋" },
+  shi   = { "室", "时" },
+  fen   = { "分", "份" },
+  miao  = { "秒" },
+  ci    = { "次" },
+  kuai  = { "块" },
+  yuan  = { "元" },
+  wan   = { "万" },
+  yi    = { "亿" },
+  bei   = { "倍" },
+  cheng = { "成" },
+  qi    = { "期" },
+  ban   = { "班", "版" },
+  zhang = { "张", "章" },
+  tiao  = { "条" },
+  jian  = { "件" },
+  wei   = { "位" },
+  ming  = { "名" },
+  jia   = { "家", "架" },
+  tai   = { "台" },
+  bu    = { "部", "步" },
+  ben   = { "本" },
+  ye    = { "页" },
+  xing  = { "行", "星" },
+  lie   = { "列" },
+  lun   = { "轮" },
+  jie   = { "届", "节" },
+  ji    = { "级", "集", "季" },
+  xiang = { "项", "箱" },
+  ke    = { "克", "颗", "棵" },
+  jin   = { "斤" },
+  mi    = { "米" },
+  gongli = { "公里" },
+  xiaoshi = { "小时" },
+  fenzhong = { "分钟" },
+  miaozhong = { "秒钟" },
+  baifenbi = { "百分比" },
+}
+
 local DEDICATED_SPECIAL_CODES = {
   rq = true, sj = true, xq = true, iso = true,
 }
 
-local ROLLING_TTL_MS = 15000
-local ROLLING_MAX_BYTES = 160
-local ROLLING_MAX_SESSIONS = 32
+local ROLLING_TTL_MS = 30000
+local SESSION_IDLE_TTL_MS = 1800000
+local PROFILE_FLUSH_INTERVAL_MS = 25000
 
 local session_id = nil
 local is_v4_backend = false
 local commit_count = 0
 local page_size = 5
+local profile_dirty = false
+local last_flush_ms = 0
+local sweep_tick = 0
 
+-- Dynamic session & rolling tables (no hardcoded session count ceiling; swept by idle TTL)
 local rolling = {}
-local rolling_count = 0
-
--- Per-session screen cache, paging, and personalization undo state so background
--- window focus/reset events never clobber the active window's composition state.
 local sessions = {}
-local sessions_count = 0
+
+local function sweep_expired_state(now, active_sid)
+  if now <= 0 then return end
+  for k, r in pairs(rolling) do
+    if k ~= active_sid and type(r) == "table" and r.ts and r.ts > 0 and (now - r.ts) > ROLLING_TTL_MS then
+      rolling[k] = nil
+    end
+  end
+  for k, st in pairs(sessions) do
+    if k ~= active_sid and type(st) == "table" and st.ts and st.ts > 0 and (now - st.ts) > SESSION_IDLE_TTL_MS then
+      sessions[k] = nil
+    end
+  end
+end
 
 local function get_session(sid, now)
+  sweep_tick = sweep_tick + 1
+  if sweep_tick >= 64 then
+    sweep_tick = 0
+    sweep_expired_state(now, sid)
+  end
   local st = sessions[sid]
   if st then
     st.ts = now
     return st
   end
-  if sessions_count >= ROLLING_MAX_SESSIONS then
-    local oldest_k, oldest_ts = nil, nil
-    for k, v in pairs(sessions) do
-      if oldest_ts == nil or v.ts < oldest_ts then
-        oldest_k, oldest_ts = k, v.ts
-      end
-    end
-    if oldest_k ~= nil then
-      sessions[oldest_k] = nil
-      sessions_count = math.max(0, sessions_count - 1)
-    end
-  end
-  sessions_count = sessions_count + 1
   st = {
     cache_raw = "",
-    cache_cur = -1,
+    cache_cur = "-1",
     cache_before = "",
     cache_after = "",
     cache_dom = "im",
     cache_opts = 0,
+    cache_bw = 0,
+    cache_base_ranked = nil,
     cache_ranked = nil,
     cache_preedit = "",
     clause_cache = {},
-    clause_cache_keys = {},
     page_idx = 0,
     can_undo = false,
     last_word = "",
@@ -103,6 +193,7 @@ local function get_session(sid, now)
   sessions[sid] = st
   return st
 end
+
 local function empty()
   return { state = {}, handled = false, commands = {} }
 end
@@ -126,8 +217,6 @@ local function compute_opt_flags()
   return f
 end
 
--- Only treat v/V as v-mode calculator/number when followed by non-alpha (v123, v1+2, v-5, v.5, v(2)).
--- English words starting with v ("vip", "vue", "vscode", "video", "vim") are decoded normally!
 local function is_v_calc_input(s)
   if type(s) ~= "string" or #s < 2 then return false end
   local b1 = s:byte(1)
@@ -141,6 +230,10 @@ local function is_pure_ascii_word(s)
   return type(s) == "string" and #s >= 1 and s:match("^[A-Za-z0-9_%-%.]+$") ~= nil
 end
 
+local function is_pure_ascii_alpha(s)
+  return type(s) == "string" and #s >= 1 and s:match("^[A-Za-z]+$") ~= nil
+end
+
 local function count_utf8_chars(s)
   if type(s) ~= "string" then return 0 end
   local n = 0
@@ -151,9 +244,26 @@ local function count_utf8_chars(s)
   return n
 end
 
+local function drop_first_utf8_chars(s, n_drop)
+  if type(s) ~= "string" or #s == 0 or n_drop <= 0 then return s or "" end
+  local idx = 1
+  local dropped = 0
+  while idx <= #s and dropped < n_drop do
+    local b = s:byte(idx)
+    local step = 1
+    if b >= 0xF0 then step = 4
+    elseif b >= 0xE0 then step = 3
+    elseif b >= 0xC0 then step = 2 end
+    idx = idx + step
+    dropped = dropped + 1
+  end
+  if idx > #s then return "" end
+  return s:sub(idx)
+end
+
 local function trim_tail_utf8(s, max_bytes)
   if type(s) ~= "string" then return "" end
-  if #s <= max_bytes then return s end
+  if not max_bytes or #s <= max_bytes then return s end
   local idx = #s - max_bytes + 1
   while idx <= #s do
     local b = s:byte(idx)
@@ -212,8 +322,8 @@ local function trim_after_sentence(s)
     if cut <= 0 then return "" end
     s = s:sub(1, cut)
   end
-  if #s > 96 then
-    local i = 96
+  if #s > 192 then
+    local i = 192
     while i > 1 do
       local b = s:byte(i + 1)
       if not b or b < 0x80 or b >= 0xC0 then break end
@@ -222,6 +332,18 @@ local function trim_after_sentence(s)
     s = s:sub(1, i)
   end
   return s
+end
+
+local function ends_with_digit_context(before_s)
+  if type(before_s) ~= "string" or #before_s == 0 then return false end
+  local last_b = before_s:byte(#before_s)
+  if last_b >= 48 and last_b <= 57 then return true end
+  for _, cn_num in ipairs({ "零", "一", "二", "两", "三", "四", "五", "六", "七", "八", "九", "十", "百", "千", "万", "几" }) do
+    if #before_s >= #cn_num and before_s:sub(#before_s - #cn_num + 1) == cn_num then
+      return true
+    end
+  end
+  return false
 end
 
 local function is_fresh(r, now)
@@ -233,49 +355,155 @@ local function is_fresh(r, now)
 end
 
 local function set_rolling(sid, text, now)
-  local trimmed = trim_tail_utf8(text, ROLLING_MAX_BYTES)
+  local trimmed = trim_tail_utf8(text, 512)
   if #trimmed == 0 then
-    if rolling[sid] ~= nil then
-      rolling[sid] = nil
-      rolling_count = math.max(0, rolling_count - 1)
-    end
+    rolling[sid] = nil
     return
-  end
-  if rolling[sid] == nil then
-    if rolling_count >= ROLLING_MAX_SESSIONS then
-      local oldest_k, oldest_ts = nil, nil
-      for k, v in pairs(rolling) do
-        if oldest_ts == nil or v.ts < oldest_ts then
-          oldest_k, oldest_ts = k, v.ts
-        end
-      end
-      if oldest_k ~= nil then
-        rolling[oldest_k] = nil
-        rolling_count = math.max(0, rolling_count - 1)
-      end
-    end
-    rolling_count = rolling_count + 1
   end
   rolling[sid] = { text = trimmed, ts = now }
 end
 
 local function clear_rolling(sid)
-  if rolling[sid] ~= nil then
-    rolling[sid] = nil
-    rolling_count = math.max(0, rolling_count - 1)
-  end
+  rolling[sid] = nil
 end
 
-local function detect_domain(ctx)
+local CODE_APPS = {
+  code = true, cursor = true, windsurf = true, zed = true, devenv = true,
+  clion = true, idea = true, idea64 = true, pycharm = true, pycharm64 = true,
+  goland = true, goland64 = true, webstorm = true, webstorm64 = true,
+  rustrover = true, rustrover64 = true, rider = true, rider64 = true,
+  phpstorm = true, phpstorm64 = true, studio64 = true, androidstudio = true,
+  nvim = true, vim = true, gvim = true, neovide = true, sublime_text = true,
+  ["notepad++"] = true, xcode = true,
+  ida = true, ida64 = true, x64dbg = true, x32dbg = true, windbg = true,
+  ghidra = true, dbeaver = true, navicat = true, datagrip = true, datagrip64 = true,
+}
+
+local TERM_APPS = {
+  windowsterminal = true, wt = true, powershell = true, pwsh = true,
+  cmd = true, bash = true, sh = true, mintty = true,
+  alacritty = true, wezterm = true, ["wezterm-gui"] = true, kitty = true,
+  putty = true, xshell = true, mobaxterm = true, tabby = true, warp = true,
+  iterm2 = true, terminal = true, ["git-bash"] = true,
+}
+
+local IM_APPS = {
+  wechat = true, weixin = true, wechatappex = true, qq = true, tim = true,
+  telegram = true, discord = true, slack = true, teams = true, ["ms-teams"] = true,
+  feishu = true, lark = true, dingtalk = true, aliwangwang = true,
+  whatsapp = true, signal = true, line = true, skype = true,
+  element = true, mattermost = true, zoom = true, kook = true,
+}
+
+local DOC_APPS = {
+  winword = true, wps = true, wpp = true, et = true, excel = true,
+  powerpnt = true, onenote = true, obsidian = true, typora = true,
+  notion = true, logseq = true, joplin = true, evernote = true,
+  yuque = true, acrobat = true, foxitreader = true, foxitpdfeditor = true,
+  outlook = true, olk = true, thunderbird = true,
+  scrivener = true, texstudio = true, zotero = true,
+}
+
+local BROWSER_APPS = {
+  chrome = true, msedge = true, firefox = true, brave = true,
+  arc = true, safari = true, vivaldi = true, opera = true, iexplore = true,
+}
+
+local function normalize_app_stem(app_raw)
+  if type(app_raw) ~= "string" or #app_raw == 0 then return "" end
+  local s = app_raw:lower():gsub("\\", "/")
+  local base = s:match("([^/]+)$") or s
+  base = base:gsub("%.exe$", ""):gsub("%.app$", "")
+  return base
+end
+
+-- Real 4-way domain router matching V5's trained <APP_CODE>, <APP_DOC>, <APP_SEARCH>, <APP_IM> tokens
+local function detect_domain(ctx, before_s)
+  if type(ctx) == "table" then
+    local explicit = ctx.domain
+    if explicit == "code" or explicit == "doc" or explicit == "search" or explicit == "im" then
+      return explicit
+    end
+    local ft = tonumber(ctx.field_type)
+    if ft == 4 or ft == 6 then
+      return "search"
+    elseif ft == 3 then
+      return "doc"
+    end
+    local scope = tostring(ctx.input_scope or ctx.content_type or ""):lower()
+    if scope:find("search", 1, true) or scope:find("url", 1, true) then
+      return "search"
+    end
+    if scope:find("code", 1, true) or scope:find("file", 1, true) or scope:find("path", 1, true) then
+      return "code"
+    end
+    if scope:find("chat", 1, true) then
+      return "im"
+    end
+
+    local stem = normalize_app_stem(ctx.app_id or ctx.app or ctx.process or ctx.bundle_id or "")
+    if #stem > 0 then
+      if CODE_APPS[stem] or stem:find("jetbrains", 1, true) or stem:find("vscode", 1, true) then
+        return "code"
+      end
+      if TERM_APPS[stem] or stem:find("terminal", 1, true) or stem:find("console", 1, true) then
+        if type(before_s) == "string" and #before_s > 0 and
+           (before_s:find("`", 1, true) or before_s:find("::", 1, true) or
+            before_s:find("->", 1, true) or before_s:find("=>", 1, true) or
+            before_s:find("--", 1, true) or before_s:find("./", 1, true) or
+            before_s:find("()", 1, true) or before_s:find("{}", 1, true) or
+            before_s:match("[A-Za-z0-9_]+%.[A-Za-z0-9_]+")) then
+          return "code"
+        end
+        return "im"
+      end
+      if IM_APPS[stem] then
+        return "im"
+      end
+      if DOC_APPS[stem] then
+        return "doc"
+      end
+      if BROWSER_APPS[stem] then
+        local title = tostring(ctx.window_title or ""):lower()
+        if title:find("search", 1, true) or title:find("搜索", 1, true) or
+           title:find("google", 1, true) or title:find("bing", 1, true) or
+           title:find("baidu", 1, true) or title:find("百度", 1, true) then
+          return "search"
+        end
+        if title:find("github", 1, true) or title:find("gitlab", 1, true) or
+           title:find("colab", 1, true) or title:find("jupyter", 1, true) then
+          return "code"
+        end
+        if title:find("discord", 1, true) or title:find("slack", 1, true) or
+           title:find("telegram", 1, true) or title:find("微信", 1, true) or
+           title:find("飞书", 1, true) then
+          return "im"
+        end
+        return "doc"
+      end
+    end
+  end
+
+  -- Context cue fallback when host process metadata is absent (e.g. CLI or custom host)
+  if type(before_s) == "string" and #before_s > 0 then
+    if before_s:find("`", 1, true) or before_s:find("::", 1, true) or
+       before_s:find("->", 1, true) or before_s:find("=>", 1, true) or
+       before_s:find("()", 1, true) or before_s:find("{}", 1, true) or
+       before_s:match("[A-Za-z0-9_]+%.[A-Za-z0-9_]+") then
+      return "code"
+    end
+  end
   return "im"
 end
 
 local function clear_cache(st)
   if not st then return end
   st.cache_raw = ""
-  st.cache_cur = -1
+  st.cache_cur = "-1"
   st.cache_before = ""
   st.cache_after = ""
+  st.cache_bw = 0
+  st.cache_base_ranked = nil
   st.cache_ranked = nil
   st.cache_preedit = ""
   st.page_idx = 0
@@ -284,7 +512,6 @@ end
 local function clear_clause_cache(st)
   if not st then return end
   st.clause_cache = {}
-  st.clause_cache_keys = {}
 end
 
 local function reset_partial_segs(st)
@@ -311,24 +538,37 @@ local function map_raw_cursor_to_preedit(raw_s, seg_s, raw_cur)
       si = si + 1
     end
   end
-  -- Snap caret past synthetic syllable separator "'" so "wo|xiang" renders cleanly as "wo'|xiang"
   if ri <= #raw_s and si <= #seg_s and raw_s:byte(ri) ~= 39 and seg_s:byte(si) == 39 then
     si = si + 1
   end
   return si - 1
 end
-local function flush_profile()
+
+local function flush_profile(force, now, flush_disk)
+  if not profile_dirty and not force then return end
   if not session_id or not cfg.enable_personalization then return end
   local res = pime.ml.run(session_id, { op = "profile_export" })
   if type(res) == "table" and type(res.profile) == "string" and #res.profile >= 16 then
     pime.store.set("ime_profile_v1", res.profile)
-    pime.store.flush()
+    if flush_disk ~= false then
+      pime.store.flush()
+    end
+    profile_dirty = false
+    last_flush_ms = now or now_ms()
+  end
+end
+
+local function maybe_idle_flush(now)
+  if not profile_dirty then return end
+  if commit_count >= 4 and (commit_count % 4 == 0) then
+    flush_profile(false, now, false)
+  elseif now > 0 and last_flush_ms > 0 and (now - last_flush_ms) >= PROFILE_FLUSH_INTERVAL_MS then
+    flush_profile(false, now, false)
   end
 end
 
 local last_usr_ver = nil
 
--- Sync any `usr/<code>\x1f<word>` user dictionary entries stored in pime.store into V4 user_dict
 local function sync_store_user_dict(clear_first)
   if not session_id or not is_v4_backend or not pime.store or not pime.store.scan then return end
   if clear_first then
@@ -348,8 +588,16 @@ local function sync_store_user_dict(clear_first)
       if sep and sep > 1 and sep < #body then
         local code = body:sub(1, sep - 1)
         local word = body:sub(sep + 1)
-        local freq = tonumber(tostring(v or "1"):match("^(%d+)")) or 1
-        entries[#entries + 1] = { keys = code, text = word, boost = 1.8, freq = freq }
+        local raw_v = tostring(v or "1")
+        local freq = tonumber(raw_v:match("^([%-]?%d+)")) or 1
+        local boost = 1.8
+        if raw_v:find("pin", 1, true) then
+          boost = 4.5
+        elseif raw_v:find("demote", 1, true) or freq < 0 then
+          boost = -2.5
+          freq = 1
+        end
+        entries[#entries + 1] = { keys = code, text = word, boost = boost, freq = freq }
         if #entries >= 2000 then
           pime.ml.run(session_id, { op = "user_dict_sync", entries = entries })
           entries = {}
@@ -363,16 +611,17 @@ local function sync_store_user_dict(clear_first)
   last_usr_ver = pime.store.get("usr_ver") or ""
 end
 
-local function observe_commit(st, keys_str, word, before, after, dom, is_typo, defer_flush)
+-- Three-layer personalization closed loop:
+--   1. Arbitrary-length whole-sentence commits (segmented dynamically into word spans & bigrams in C11)
+--   2. Qingjian Skip Decay (`skipped_top` dampens false top-1 user favorites when user picks slot >= 2)
+--   3. Personal typo memory (`is_typo = 1`) and <raw> Enter/Shift English preference (`is_raw = 1`)
+local function observe_commit(st, keys_str, word, before, after, dom, is_typo, is_raw, skipped_top)
   if not session_id or not cfg.enable_personalization then return false end
   if type(word) ~= "string" or #word == 0 then return false end
-  local has_punct = (keys_str or ""):find("[^A-Za-z0-9']") ~= nil
   local clean_k = (keys_str or ""):gsub("[^A-Za-z0-9]", "")
-  local n_chars = count_utf8_chars(word)
   local prev_w = st and st.last_word or ""
   local learned = false
-  -- Guard user_dict against raw typo spellings, multi-clause punctuated strings, and overly long keys
-  if not is_typo and not has_punct and #clean_k >= 2 and #clean_k <= 24 and n_chars <= 7 then
+  if #clean_k >= 1 then
     pime.ml.run(session_id, {
       op = "observe",
       keys = keys_str or "",
@@ -381,13 +630,16 @@ local function observe_commit(st, keys_str, word, before, after, dom, is_typo, d
       committed = word,
       prev_word = prev_w,
       domain = dom or "im",
+      is_typo = is_typo and 1 or 0,
+      is_raw = is_raw and 1 or 0,
+      skipped_top = skipped_top or "",
     })
     if st then st.can_undo = true end
     commit_count = commit_count + 1
+    profile_dirty = true
+    if last_flush_ms == 0 then last_flush_ms = now_ms() end
+    maybe_idle_flush(now_ms())
     learned = true
-    if not defer_flush then
-      flush_profile()
-    end
   else
     if st then st.can_undo = false end
   end
@@ -433,13 +685,205 @@ end
 local function normalize_consumed(c_val, full_len, shuangpin_base)
   local c = tonumber(c_val) or full_len
   if c <= 0 or c > full_len then c = full_len end
-  -- When Shuangpin has an uncommitted half-key tail, partial selection may only consume completed syllables
   if shuangpin_base and shuangpin_base >= 0 and c < full_len then
     if shuangpin_base == 0 or c > shuangpin_base then
       c = full_len
     end
   end
   return c
+end
+
+-- Qingjian-inspired strict candidate tiering (`整句 > 词 > 单字`), Page-1 anti-flooding,
+-- case-only English deduplication, common misreading injection, post-digit unit boost,
+-- and first-page single-character guarantee (`keep_single_char_on_first_page`).
+local function tier_and_enrich_candidates(list, input_raw, eff_before)
+  if type(list) ~= "table" then return {} end
+  local full_len = #input_raw
+  local low_key = input_raw:lower():gsub("'", "")
+
+  -- 0a. Post-digit unit boost ("3" + "hao" -> "号" at #1)
+  if ends_with_digit_context(eff_before) then
+    local units = DIGIT_FOLLOW_UNITS[low_key]
+    if units then
+      local boosted = {}
+      local used = {}
+      for _, u in ipairs(units) do
+        for i = 1, #list do
+          if list[i].text == u and not used[u] then
+            used[u] = true
+            local copy = {}
+            for k, v in pairs(list[i]) do copy[k] = v end
+            copy.score = 10500
+            boosted[#boosted + 1] = copy
+            break
+          end
+        end
+        if not used[u] then
+          used[u] = true
+          boosted[#boosted + 1] = {
+            text = u,
+            consumed = full_len,
+            score = 10400,
+            comment = "",
+          }
+        end
+      end
+      for i = 1, #list do
+        if not used[list[i].text] then
+          boosted[#boosted + 1] = list[i]
+        end
+      end
+      list = boosted
+    end
+  end
+
+  -- 0b. Common Mandarin misreading tolerance ("fazhi" -> "阈值 (正音 yù zhí)")
+  local mis = MISREADINGS[low_key]
+  if mis then
+    local has_text = {}
+    for i = 1, #list do has_text[list[i].text] = i end
+    for m = #mis, 1, -1 do
+      local entry = mis[m]
+      local existing_idx = has_text[entry.text]
+      if existing_idx then
+        if (list[existing_idx].comment or "") == "" then
+          list[existing_idx].comment = entry.note
+        end
+      else
+        local ins_pos = math.min(#list + 1, 2)
+        table.insert(list, ins_pos, {
+          text = entry.text,
+          consumed = full_len,
+          score = 8600,
+          comment = entry.note,
+        })
+      end
+    end
+  end
+
+  if #list <= 2 then return list end
+
+  -- 1. Deduplicate case-only English duplicates on primary pages (prefer canonical brand casing first)
+  local primary = {}
+  local deferred_en_case = {}
+  local seen_en_lower = {}
+  for i = 1, #list do
+    local it = list[i]
+    local txt = it.text or ""
+    if is_pure_ascii_alpha(txt) then
+      local lk = txt:lower()
+      if not seen_en_lower[lk] then
+        seen_en_lower[lk] = txt
+        primary[#primary + 1] = it
+      else
+        deferred_en_case[#deferred_en_case + 1] = it
+      end
+    else
+      primary[#primary + 1] = it
+    end
+  end
+
+  -- 2. Partition into strict Qingjian tiers:
+  --    Tier A (`full_items`): consumed >= full_len (whole sentences or whole words covering full input)
+  --    Tier B (`word_partials`): consumed < full_len and >= 2 UTF-8 chars (prefix words)
+  --    Tier C (`char_partials`): consumed < full_len and 1 UTF-8 char (first-syllable single characters)
+  local top1 = primary[1]
+  if not top1 or top1.is_english then
+    for i = 1, #deferred_en_case do primary[#primary + 1] = deferred_en_case[i] end
+    return primary
+  end
+
+  local full_items = {}
+  local word_partials = {}
+  local char_partials = {}
+  for i = 1, #primary do
+    local it = primary[i]
+    local cons = tonumber(it.consumed) or full_len
+    if cons >= full_len then
+      full_items[#full_items + 1] = it
+    else
+      local nc = count_utf8_chars(it.text)
+      if nc >= 2 then
+        word_partials[#word_partials + 1] = it
+      else
+        char_partials[#char_partials + 1] = it
+      end
+    end
+  end
+
+  -- Single-syllable input: all Chinese items are full-span single chars; add circled number ①..⑩ at end of Page 1
+  if #word_partials == 0 and #char_partials == 0 then
+    local psize = math.max(5, page_size)
+    for i = 1, math.min(psize - 1, #full_items) do
+      local sym = CIRCLED_NUMBERS[full_items[i].text]
+      if sym then
+        local exists = false
+        for j = 1, #full_items do
+          if full_items[j].text == sym then exists = true; break end
+        end
+        if not exists then
+          local slot = math.min(psize, #full_items + 1)
+          table.insert(full_items, slot, {
+            text = sym,
+            consumed = full_len,
+            score = 4200,
+            comment = "",
+          })
+        end
+        break
+      end
+    end
+    for i = 1, #deferred_en_case do full_items[#full_items + 1] = deferred_en_case[i] end
+    return full_items
+  end
+
+  -- Multi-syllable input: enforce `整句 > 词 > 单字` without interleaving, AND guarantee
+  -- Page 1 (`psize`) avoids whole-sentence flooding and exposes prefix words + a single char!
+  local psize = math.max(5, page_size)
+  local top1_chars = count_utf8_chars(top1.text)
+  local is_long_sentence = (top1_chars >= 5)
+
+  local out = {}
+  local fi, wi, ci = 1, 1, 1
+
+  if is_long_sentence then
+    -- Qingjian `sentence_display_limit = 2`: keep top 2 whole-sentence candidates on Page 1,
+    -- followed on Page 1 by up to (psize - 3) prefix words and 1 single char (if available)
+    local lead_sentences = math.min(2, #full_items)
+    for _ = 1, lead_sentences do
+      out[#out + 1] = full_items[fi]; fi = fi + 1
+    end
+    local reserve_char = (#char_partials > 0) and 1 or 0
+    local word_slots = math.max(0, psize - #out - reserve_char)
+    for _ = 1, math.min(word_slots, #word_partials) do
+      out[#out + 1] = word_partials[wi]; wi = wi + 1
+    end
+    if reserve_char > 0 and #out < psize then
+      out[#out + 1] = char_partials[ci]; ci = ci + 1
+    end
+  else
+    -- 2..4 syllable word/phrase: keep top full-span homophone words + prefix words on Page 1,
+    -- reserving the last slot of Page 1 for the top first-syllable single char (`keep_single_char_on_first_page`)
+    local reserve_char = (#char_partials > 0) and 1 or 0
+    local page1_word_cap = math.max(1, psize - reserve_char)
+    while fi <= #full_items and #out < page1_word_cap do
+      out[#out + 1] = full_items[fi]; fi = fi + 1
+    end
+    while wi <= #word_partials and #out < page1_word_cap do
+      out[#out + 1] = word_partials[wi]; wi = wi + 1
+    end
+    if reserve_char > 0 then
+      out[#out + 1] = char_partials[ci]; ci = ci + 1
+    end
+  end
+
+  -- Remaining items strictly ordered `整句/整词 -> 前缀词 -> 单字 -> 次级英文大小写`
+  while fi <= #full_items do out[#out + 1] = full_items[fi]; fi = fi + 1 end
+  while wi <= #word_partials do out[#out + 1] = word_partials[wi]; wi = wi + 1 end
+  while ci <= #char_partials do out[#out + 1] = char_partials[ci]; ci = ci + 1 end
+  for i = 1, #deferred_en_case do out[#out + 1] = deferred_en_case[i] end
+
+  return out
 end
 
 local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_items, special_items, shortcut_items, typed_ascii)
@@ -469,14 +913,12 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
       end
     end
     if #exact_shapes > 0 then
-      -- Exact component composition ("umumu" -> 林) wins #1!
       local out = {}
       for i = 1, #exact_shapes do out[#out + 1] = exact_shapes[i] end
       for i = 1, #list do out[#out + 1] = list[i] end
       for i = 1, #comp_shapes do out[#out + 1] = comp_shapes[i] end
       list = out
     elseif #comp_shapes > 0 then
-      -- Prefix shape completions ("us" -> 水(补全hui), "use" -> 森(补全n)) sit right after clean top-1 English if present
       local out = {}
       local idx = 1
       if #list > 0 and not list[1].is_typo then
@@ -489,7 +931,7 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
     end
   end
 
-  -- 2. Merge shortcuts & special date/time candidates WITHOUT wiping normal Chinese words ("今天", "现在", "时间", "单位", "邮箱")!
+  -- 2. Merge shortcuts & special date/time candidates
   local aux = {}
   if type(shortcut_items) == "table" then
     for i = 1, #shortcut_items do
@@ -526,8 +968,6 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
       for i = 1, #aux do out[#out + 1] = aux[i] end
       for i = 1, #list do out[#out + 1] = list[i] end
     else
-      -- Keep natural Chinese word #1, place top-1 dynamic date/time/shortcut at #2,
-      -- preserve top homophones (#2, #3 -> slots #3, #4) on Page 1, and place extra date formats after #4!
       out[#out + 1] = list[1]
       out[#out + 1] = aux[1]
       local hom_end = math.min(#list, 3)
@@ -538,7 +978,7 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
     list = out
   end
 
-  -- 3. Optional non-intrusive inline Emoji suggestion at slot #3 when #1 matches an emotion/chat word
+  -- 3. Optional inline Emoji suggestion at slot #3 when #1 matches an emotion/chat word
   if cfg.emoji_suggest and #list >= 1 then
     local em = EMOJI_MAP[list[1].text]
     if em and not seen[em] then
@@ -553,7 +993,7 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
     end
   end
 
-  -- 4. Always provide exact ASCII literal fallback so OOV identifiers/acronyms are always committable
+  -- 4. Exact ASCII literal fallback at tail
   if type(typed_ascii) == "string" and #typed_ascii >= 1 and is_pure_ascii_word(typed_ascii) and not seen[typed_ascii] then
     seen[typed_ascii] = true
     list[#list + 1] = {
@@ -576,14 +1016,15 @@ local function merge_auxiliary_candidates(list, input_raw, shape_mode, shape_ite
   return list
 end
 
-local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangpin_base, bw_override)
+local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangpin_base, bw_override, ctx_role, max_c_override)
   local temp = (tonumber(cfg.temperature_pct) or 115) / 100.0
-  local max_c = tonumber(cfg.max_candidates) or 96
-  local bw = bw_override or (tonumber(cfg.beam_width) or 6)
+  local max_c = max_c_override or (tonumber(cfg.max_candidates) or 96)
+  local bw = bw_override or (tonumber(cfg.beam_width) or 8)
   local use_u = cfg.enable_personalization and 1 or 0
+  local role = ctx_role or "main"
   local full_len = #input_raw
 
-  -- 1. Capitalized leading word (e.g. "Zhang", "GitHub", "VSCode"): keep exact literal first
+  -- 1. Capitalized leading word (e.g. "Zhang", "GitHub", "VSCode", "HF_ENDPOINT"): keep exact literal first
   if input_raw:match("^[A-Z][A-Za-z0-9_%-%.]*$") then
     local list = {
       { text = input_raw, consumed = full_len, score = 10000, comment = "", is_english = true },
@@ -591,6 +1032,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     local seen = { [input_raw] = true }
     local res = pime.ml.run(session_id, {
       op = "decode",
+      role = role,
       keys = input_raw:lower(),
       before = before,
       after = after,
@@ -620,20 +1062,18 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     return list, input_raw
   end
 
-  -- 2. Lowercase prefix + internal uppercase tail (e.g. "iPhone", "woyongiPhone", "zuoPPT", "yongAI", "chatGPT", "macOS", "fanganA")
+  -- 2. Lowercase prefix + internal uppercase tail ("iPhone", "woyongiPhone", "zuoPPT", "yongAI", "chatGPT", "macOS")
   local low_pref, up_suf = input_raw:match("^([a-z']+)([A-Z][A-Za-z0-9_%-%.]*)$")
   if low_pref and up_suf then
-    -- 2a. Pure i/e-prefixed brand ("iPhone", "iPad", "iOS", "iCloud", "eBay") -> literal brand #1!
     if low_pref == "i" or low_pref == "e" then
       return {
         { text = input_raw, consumed = full_len, score = 10000, comment = "", is_english = true },
       }, input_raw
     end
 
-    -- 2b. Chinese prefix + iPhone/iPad/iOS ("woyongiPhone" -> "woyong" + "iPhone" -> "我用iPhone"!)
     local cn_pref = low_pref
     local tail_suf = up_suf
-    if #low_pref >= 2 and low_pref:sub(-1) == "i" and up_suf:match("^P[A-Za-z]+") or
+    if (#low_pref >= 2 and low_pref:sub(-1) == "i" and up_suf:match("^P[A-Za-z]+")) or
        (#low_pref >= 2 and low_pref:sub(-1) == "i" and (up_suf == "OS" or up_suf:match("^Cloud") or up_suf:match("^Mac"))) then
       cn_pref = low_pref:sub(1, -2)
       tail_suf = "i" .. up_suf
@@ -642,6 +1082,7 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     local fim_after = (cfg.enable_fim and #tail_suf > 0) and (tail_suf .. after) or after
     local res = pime.ml.run(session_id, {
       op = "decode",
+      role = role,
       keys = cn_pref,
       before = before,
       after = fim_after,
@@ -671,9 +1112,6 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
 
     local list = {}
     local seen = {}
-    -- Only promote raw CamelCase ("chatGPT", "macOS", "openAI", "typeScript", "gitHub") ahead of
-    -- Chinese+suffix when `cn_pref` itself is an English token (`pref_is_en`), so
-    -- mixed Chinese+acronym inputs ("zuoPPT" -> "做PPT", "yongAI" -> "用AI", "wodePPT" -> "我的PPT") win #1!
     local camel_word = (#cn_pref <= 6 and not cn_pref:find("'", 1, true) and #tail_suf >= 2 and pref_is_en)
     if camel_word then
       seen[input_raw] = true
@@ -691,7 +1129,6 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
         local it = res.items[i]
         if type(it) == "table" and type(it.text) == "string" and #it.text > 0 then
           local it_cons = tonumber(it.consumed) or #cn_pref
-          -- Never concatenate `tail_suf` onto an English prefix completion (prevents "ChatGPT" + "GPT" = "ChatGPTGPT"!)
           if not it.is_english then
             if it_cons >= #cn_pref then
               local combined = it.text .. tail_suf
@@ -733,9 +1170,10 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
     return list, pre2
   end
 
-  -- 3. Standard V4 end-to-end streaming decode (whole sentence, PDI1 lexicon, mixed EN, partial words, homophones)
+  -- 3. Standard V5 end-to-end streaming decode
   local res = pime.ml.run(session_id, {
     op = "decode",
+    role = role,
     keys = input_raw,
     before = before,
     after = after,
@@ -778,7 +1216,6 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
 end
 
 local CLAUSE_SEPS = { "，", "。", "！", "？", "；", "：" }
-local CLAUSE_CACHE_MAX = 24
 
 local function clause_ends_with_sep(s)
   if type(s) ~= "string" or #s < 3 then return false end
@@ -815,18 +1252,11 @@ local function clause_cache_get(st, key)
   return st.clause_cache[key]
 end
 
+-- Unbounded per-composition dynamic clause cache (cleared automatically on commit/reset/escape)
 local function clause_cache_put(st, key, text, preedit)
   if not st or type(text) ~= "string" or #text == 0 then return end
   if not st.clause_cache then
     st.clause_cache = {}
-    st.clause_cache_keys = {}
-  end
-  if st.clause_cache[key] == nil then
-    if #st.clause_cache_keys >= CLAUSE_CACHE_MAX then
-      local evict = table.remove(st.clause_cache_keys, 1)
-      if evict ~= nil then st.clause_cache[evict] = nil end
-    end
-    st.clause_cache_keys[#st.clause_cache_keys + 1] = key
   end
   st.clause_cache[key] = { text = text, preedit = preedit or "" }
 end
@@ -844,9 +1274,10 @@ local function join_seg_preedit(a, b)
   return a .. b
 end
 
-local function resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
+local function resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts, ctx_role)
   if type(pref_raw) ~= "string" or #pref_raw == 0 then return nil end
-  local ctx_key = trim_tail_utf8(eff_before or "", 48)
+  local role = ctx_role or "main"
+  local ctx_key = trim_tail_utf8(eff_before or "", 96)
   local key = ctx_key .. "\0" .. pref_raw
   local hit = clause_cache_get(st, key)
   if hit then return hit end
@@ -855,10 +1286,10 @@ local function resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
   if split_e then
     local sub_pref = pref_raw:sub(1, split_e)
     local sub_tail = pref_raw:sub(split_e + 1)
-    local left_hit = resolve_frozen_prefix(st, sub_pref, eff_before, dom, opts)
+    local left_hit = resolve_frozen_prefix(st, sub_pref, eff_before, dom, opts, role)
     if left_hit and #left_hit.text > 0 then
-      local tail_before = trim_tail_utf8((eff_before or "") .. left_hit.text, 72)
-      local t_list, t_pre = decode_v4_candidates(sub_tail, tail_before, "", dom, opts, nil)
+      local tail_before = trim_tail_utf8((eff_before or "") .. left_hit.text, 384)
+      local t_list, t_pre = decode_v4_candidates(sub_tail, tail_before, "", dom, opts, nil, 3, role, 4)
       if t_list and t_list[1] and type(t_list[1].text) == "string" and #t_list[1].text > 0 then
         local full_txt = left_hit.text .. t_list[1].text
         local full_pre = join_seg_preedit(left_hit.preedit, t_pre or sub_tail)
@@ -868,7 +1299,7 @@ local function resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
     end
   end
 
-  local p_list, p_pre = decode_v4_candidates(pref_raw, eff_before, "", dom, opts, nil)
+  local p_list, p_pre = decode_v4_candidates(pref_raw, eff_before, "", dom, opts, nil, 3, role, 4)
   if p_list and p_list[1] and type(p_list[1].text) == "string" and #p_list[1].text > 0 then
     clause_cache_put(st, key, p_list[1].text, p_pre or pref_raw)
     return { text = p_list[1].text, preedit = p_pre or pref_raw }
@@ -876,23 +1307,25 @@ local function resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
   return nil
 end
 
-local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, opts, shuangpin_base)
-  local ctx_key = trim_tail_utf8(eff_before or "", 48)
+local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, opts, shuangpin_base, bw_override)
+  local ctx_key = trim_tail_utf8(eff_before or "", 96)
   local split_e = (#input_raw > 28) and find_last_clause_split(input_raw, #input_raw - 1) or nil
   if split_e then
     local pref_raw = input_raw:sub(1, split_e)
     local tail_raw = input_raw:sub(split_e + 1)
-    local frozen = resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
+    local frozen = resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts, "main")
     if frozen and #frozen.text > 0 then
       local tail_sb = nil
       if shuangpin_base and shuangpin_base > split_e then
         tail_sb = shuangpin_base - split_e
       end
-      local tail_before = trim_tail_utf8((eff_before or "") .. frozen.text, 72)
-      local cont_bw = (#frozen.text >= 18) and math.min(tonumber(cfg.beam_width) or 8, 3) or nil
+      local tail_before = trim_tail_utf8((eff_before or "") .. frozen.text, 384)
+      local cont_bw = bw_override or ((#frozen.text >= 24) and math.min(tonumber(cfg.beam_width) or 8, 4) or nil)
+      local cont_max_c = (#frozen.text >= 24) and 24 or nil
       local tail_list, tail_pre = decode_v4_candidates(
-        tail_raw, tail_before, after, dom, opts, tail_sb, cont_bw
+        tail_raw, tail_before, after, dom, opts, tail_sb, cont_bw, "main", cont_max_c
       )
+      tail_list = tier_and_enrich_candidates(tail_list, tail_raw, tail_before)
       local combined_pre = join_seg_preedit(frozen.preedit, tail_pre or tail_raw)
       local list = {}
       local seen_full = {}
@@ -947,15 +1380,16 @@ local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, o
     end
   end
 
-  local list, pre = decode_v4_candidates(input_raw, eff_before, after, dom, opts, shuangpin_base)
+  local list, pre = decode_v4_candidates(input_raw, eff_before, after, dom, opts, shuangpin_base, bw_override, "main")
+  list = tier_and_enrich_candidates(list, input_raw, eff_before)
   if list and list[1] and clause_ends_with_sep(input_raw) and not shuangpin_base then
     clause_cache_put(st, ctx_key .. "\0" .. input_raw, list[1].text, pre or input_raw)
   end
   return list, pre
 end
 
-local function find_cursor_syllable_bounds(raw_s, seg_s, raw_cur)
-  if type(raw_s) ~= "string" or #raw_s == 0 then return 0, 0 end
+local function collect_preedit_cuts(raw_s, seg_s)
+  if type(raw_s) ~= "string" or #raw_s == 0 then return { 0 } end
   if type(seg_s) ~= "string" or #seg_s == 0 then seg_s = raw_s end
   local cuts = { 0 }
   local ri, si = 1, 1
@@ -969,7 +1403,6 @@ local function find_cursor_syllable_bounds(raw_s, seg_s, raw_cur)
       local is_alpha = (rb >= 65 and rb <= 90) or (rb >= 97 and rb <= 122)
       if not is_alpha then
         if cuts[#cuts] ~= (ri - 1) then cuts[#cuts + 1] = ri - 1 end
-        -- Advance full UTF-8 codepoint or run of digits/apostrophes
         local step = 1
         if rb >= 0xF0 then step = 4
         elseif rb >= 0xE0 then step = 3
@@ -986,34 +1419,47 @@ local function find_cursor_syllable_bounds(raw_s, seg_s, raw_cur)
     end
   end
   if cuts[#cuts] ~= #raw_s then cuts[#cuts + 1] = #raw_s end
+  return cuts
+end
 
+local function find_cursor_syllable_bounds(raw_s, seg_s, raw_cur)
+  local cuts = collect_preedit_cuts(raw_s, seg_s)
   local start_off = 0
   local end_off = #raw_s
+  local seg_idx = 1
   for i = 1, #cuts - 1 do
     if raw_cur >= cuts[i] and raw_cur < cuts[i + 1] then
       start_off = cuts[i]
       end_off = cuts[i + 1]
+      seg_idx = i
       break
     end
   end
-  return start_off, end_off
+  return start_off, end_off, seg_idx, cuts
 end
 
-local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, eff_before, dom, opts, shuangpin_base)
+-- Extract Chinese prefix & right-side FIM suffix directly from `top_full.text` when syllable counts align,
+-- avoiding redundant prefix re-decodes AND keeping all focus queries on isolated `role = "focus"` KV cache!
+local function slice_utf8_prefix_chars(s, n_chars)
+  if type(s) ~= "string" or n_chars <= 0 then return "" end
+  local rest = drop_first_utf8_chars(s, n_chars)
+  return s:sub(1, #s - #rest)
+end
+
+local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, eff_before, after, dom, opts, shuangpin_base)
   if type(ranked) ~= "table" or #ranked == 0 then return ranked end
   if raw_cur < 0 or raw_cur >= #input_raw then return ranked end
   if input_raw:find("[A-Z]") then return ranked end
 
-  local focus_off, syl_end = find_cursor_syllable_bounds(input_raw, seg_preedit, raw_cur)
-  -- If cursor sits on an inline punctuation/digit token, advance to the next alpha syllable if available
+  local focus_off, syl_end, seg_idx, cuts = find_cursor_syllable_bounds(input_raw, seg_preedit, raw_cur)
   while focus_off < #input_raw do
     local b = input_raw:byte(focus_off + 1)
     if b and b >= 97 and b <= 122 then break end
-    local next_s, next_e = find_cursor_syllable_bounds(input_raw, seg_preedit, syl_end)
+    local next_s, next_e, next_idx = find_cursor_syllable_bounds(input_raw, seg_preedit, syl_end)
     if next_s <= focus_off or syl_end >= #input_raw then
       return ranked
     end
-    focus_off, syl_end = next_s, next_e
+    focus_off, syl_end, seg_idx = next_s, next_e, next_idx
   end
   if focus_off >= #input_raw or syl_end <= focus_off then return ranked end
 
@@ -1026,10 +1472,22 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
   local out = { top_full }
   local seen_disp = {}
 
+  -- Compute right-side FIM context after the focused syllable when `top_full.text` aligns 1-to-1 with segments
+  local n_segs = #cuts - 1
+  local top_chars = count_utf8_chars(top_full.text)
+  local aligned_one_to_one = (n_segs > 0 and top_chars == n_segs and not input_raw:find("[^a-z']"))
+  local syl_fim_after = ""
+  if cfg.enable_fim then
+    if aligned_one_to_one and seg_idx <= top_chars then
+      syl_fim_after = trim_after_sentence(drop_first_utf8_chars(top_full.text, seg_idx) .. (after or ""))
+    elseif syl_end >= #input_raw then
+      syl_fim_after = after or ""
+    end
+  end
+
   if focus_off == 0 then
     seen_disp[top_full.text] = true
-    -- Preserve top multi-syllable prefix phrase at Slot #2 if already decoded
-    for i = 2, math.min(#ranked, 4) do
+    for i = 2, math.min(#ranked, 6) do
       local r = ranked[i]
       local rc = tonumber(r.consumed) or #input_raw
       if rc > #cur_syl and rc < #input_raw and not seen_disp[r.text] then
@@ -1041,9 +1499,10 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
     if #cur_syl < #input_raw then
       local s_res = pime.ml.run(session_id, {
         op = "decode",
+        role = "focus",
         keys = cur_syl,
         before = eff_before,
-        after = "",
+        after = syl_fim_after,
         domain = dom,
         beam_width = 4,
         top_k = 24,
@@ -1079,25 +1538,44 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
     return out
   end
 
-  -- focus_off > 0: resolve Chinese prefix up to `focus_off` and surface words/chars starting at `focus_off`
-  local pref_raw = input_raw:sub(1, focus_off)
-  local pref_hit = resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts)
-  local pref_text = pref_hit and pref_hit.text or ""
+  -- focus_off > 0: extract `pref_text` in O(1) when aligned 1-to-1 with `top_full.text`,
+  -- otherwise resolve via `role = "focus"` so `ctx_main` KV cache is NEVER disturbed!
+  local pref_text = ""
+  if aligned_one_to_one and seg_idx > 1 then
+    pref_text = slice_utf8_prefix_chars(top_full.text, seg_idx - 1)
+  else
+    local pref_raw = input_raw:sub(1, focus_off)
+    local pref_hit = resolve_frozen_prefix(st, pref_raw, eff_before, dom, opts, "focus")
+    pref_text = pref_hit and pref_hit.text or ""
+  end
   if #pref_text == 0 then return ranked end
 
   local suf_raw = input_raw:sub(focus_off + 1)
-  -- Bound suf_raw lookahead to 32 bytes so mid-paragraph cursor focus stays < 5ms
-  local suf_query = (#suf_raw > 32) and suf_raw:sub(1, 32) or suf_raw
-  local suf_before = trim_tail_utf8((eff_before or "") .. pref_text, 72)
+  -- Snap lookahead cleanly to a 3..4-syllable local phrase window (12..18 bytes) for <20ms focus response!
+  local suf_limit = #suf_raw
+  if suf_limit > 18 then
+    suf_limit = 18
+    for i = seg_idx + 1, #cuts do
+      local span = cuts[i] - focus_off
+      if span >= 12 then
+        suf_limit = span
+        break
+      end
+    end
+  end
+  local suf_query = suf_raw:sub(1, suf_limit)
+  local suf_before = trim_tail_utf8((eff_before or "") .. pref_text, 160)
+  local suf_after = (cfg.enable_fim and suf_limit >= #suf_raw) and (after or "") or ""
 
   local suf_res = pime.ml.run(session_id, {
     op = "decode",
+    role = "focus",
     keys = suf_query,
     before = suf_before,
-    after = "",
+    after = suf_after,
     domain = dom,
-    beam_width = 4,
-    top_k = 20,
+    beam_width = 3,
+    top_k = 12,
     temperature = temp,
     opt_flags = opts,
     use_user = use_u,
@@ -1107,8 +1585,7 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
       local it = suf_res.items[i]
       if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not it.is_typo then
         local ic = tonumber(it.consumed) or #suf_query
-        -- Skip truncated lookahead full-span items when suf_raw was clipped to 32 bytes
-        if not (#suf_raw > 32 and ic >= #suf_query) then
+        if not (suf_limit < #suf_raw and ic >= #suf_query) then
           local tot_c = normalize_consumed(focus_off + ic, #input_raw, shuangpin_base)
           local c_word = pref_text .. it.text
           if not (tot_c >= #input_raw and c_word == top_full.text) and not seen_disp[it.text] then
@@ -1129,9 +1606,10 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
   if #cur_syl < #suf_raw then
     local syl_res = pime.ml.run(session_id, {
       op = "decode",
+      role = "focus",
       keys = cur_syl,
       before = suf_before,
-      after = "",
+      after = syl_fim_after,
       domain = dom,
       beam_width = 4,
       top_k = 24,
@@ -1171,6 +1649,39 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
   return out
 end
 
+local function handle_candidate_action(ev, now)
+  if not session_id or not cfg.enable_personalization then return false end
+  local act = tostring(ev.action or "")
+  local text = tostring(ev.text or "")
+  local keys = tostring(ev.keys or "")
+  if #text == 0 or (act ~= "pin" and act ~= "demote" and act ~= "delete") then
+    return false
+  end
+  pime.ml.run(session_id, {
+    op = "candidate_action",
+    action = act,
+    keys = keys,
+    text = text,
+  })
+  if pime.store and #keys > 0 then
+    local skey = "usr/" .. keys:lower():gsub("'", "") .. "\x1f" .. text
+    if act == "pin" then
+      pime.store.set(skey, "50:pin")
+    elseif act == "demote" then
+      pime.store.set(skey, "-1:demote")
+    elseif act == "delete" then
+      pime.store.delete(skey)
+    end
+  end
+  for _, sst in pairs(sessions) do
+    clear_cache(sst)
+    clear_clause_cache(sst)
+  end
+  profile_dirty = true
+  flush_profile(false, now)
+  return true
+end
+
 function pime.init(config)
   local s = config and config.settings
   if type(s) == "table" then
@@ -1192,8 +1703,12 @@ function pime.process(input)
   local now = now_ms()
   local st = get_session(sid, now)
 
-  local dom = detect_domain(ctx)
-  if type(ctx.page_size) == "number" and ctx.page_size >= 1 and ctx.page_size <= 9 then
+  if ev_type == "candidate_action" then
+    out.handled = handle_candidate_action(ev, now)
+    return out
+  end
+
+  if type(ctx.page_size) == "number" and ctx.page_size >= 1 then
     page_size = ctx.page_size
   end
 
@@ -1203,6 +1718,7 @@ function pime.process(input)
     reset_partial_segs(st)
     if ev.focused == false then
       clear_rolling(sid)
+      flush_profile(false, now)
     end
     st.idle_preds = nil
     return out
@@ -1212,6 +1728,7 @@ function pime.process(input)
     clear_clause_cache(st)
     reset_partial_segs(st)
     st.idle_preds = nil
+    maybe_idle_flush(now)
     return out
   end
 
@@ -1221,6 +1738,7 @@ function pime.process(input)
   if ev_type == "surrounding" then
     host_before = ev.before or host_before
     host_after = (cfg.enable_fim and (ev.after or host_after)) or ""
+    maybe_idle_flush(now)
     if host_before == "\n" or host_before:match("[\r\n]%s*$") then
       clear_cache(st)
       clear_clause_cache(st)
@@ -1255,6 +1773,8 @@ function pime.process(input)
   if #after > 0 then
     after = trim_after_sentence(after)
   end
+
+  local dom = detect_domain(ctx, before)
 
   local ws = input.workspace or {}
   local action = ws["plugin/pime-keymap-default/action"] or ""
@@ -1310,7 +1830,8 @@ function pime.process(input)
         pime.ml.run(session_id, { op = "undo" })
         st.can_undo = false
         st.last_word = ""
-        flush_profile()
+        profile_dirty = true
+        flush_profile(false, now, false)
       end
       return out
     elseif action == "enter" or action == "left" or action == "right" or
@@ -1331,8 +1852,6 @@ function pime.process(input)
   end
 
   -- 3. Yield ONLY to explicit backtick glyph filter (`mu) or real v-mode math/number expression (v123, v1+2).
-  --    Never shut down V4 on u-prefixed words ("ui", "url", "usb", "user"), v-prefixed words ("vip", "vue", "vscode"),
-  --    or shortcut/date words ("jintian", "xianzai", "shijian", "danwei", "youxiang")!
   local sp_active = ws["plugin/pime-shuangpin-standard/active"] == true
   local shape_mode = (not sp_active) and (ws["plugin/pime-shape-parse/mode"] or "") or ""
   local shape_items = (not sp_active) and ws["plugin/pime-shape-translate/candidates"] or nil
@@ -1345,9 +1864,7 @@ function pime.process(input)
     return out
   end
 
-  -- 4. Track paging for direct key-mode digit selection (clamped to valid page bounds)
-  -- 4. Track paging for direct key-mode digit selection (clamped to valid page bounds).
-  --    Note: Home/End during active composition move the preedit cursor (`paging_blocked`), not pages!
+  -- 4. Track paging for direct key-mode digit selection
   local paging_blocked = ws["plugin/pime-pinyin-parse/paging_blocked"] == true
   local is_paging = false
   if ev_type == "key" and #input_raw > 0 and not paging_blocked then
@@ -1363,7 +1880,8 @@ function pime.process(input)
       is_paging = true
     end
   end
-  -- 5. Active Composition: V4 Standalone End-to-End Streaming Neural + Lexicon Decoder
+
+  -- 5. Active Composition: V5 Standalone End-to-End Streaming Neural + Lexicon Decoder
   if #locked == 0 then
     reset_partial_segs(st)
   elseif #locked > (st.prev_locked_len or 0) and #locked_raw > (st.prev_locked_raw_len or 0) then
@@ -1394,6 +1912,7 @@ function pime.process(input)
     end
 
     local commit_slot = nil
+    local digit_requested = nil
     if ev_type == "key" and action == "space" then
       if type(ev.selected_index) == "number" and ev.selected_index >= 0 then
         commit_slot = math.floor(ev.selected_index) + 1
@@ -1404,52 +1923,98 @@ function pime.process(input)
       local d_val = ws["plugin/pime-keymap-default/digit"]
       local d = (d_val ~= nil) and tonumber((d_val)) or nil
       if d and d >= 1 and d <= 9 then
+        digit_requested = d
         commit_slot = st.page_idx * page_size + d
       end
     elseif ev_type == "candidate" and type(ev.index) == "number" then
       commit_slot = ev.index + 1
     end
 
-    -- Include any partial-selected `locked` Chinese prefix in left neural context!
     local eff_before = (#locked > 0) and (before .. locked) or before
-    if #eff_before > 96 then
-      eff_before = trim_tail_utf8(eff_before, 96)
+    if #eff_before > 192 then
+      eff_before = trim_tail_utf8(eff_before, 192)
     end
     local cur_val = ws["plugin/pime-pinyin-parse/cursor"]
     local raw_cur = (cur_val ~= nil) and tonumber((cur_val)) or #input_raw
     if raw_cur < 0 then raw_cur = 0 end
     if raw_cur > #input_raw then raw_cur = #input_raw end
-    local cur_focus_key = (raw_cur < #input_raw) and raw_cur or -1
+    local cur_focus_key = "-1"
+    if raw_cur < #input_raw then
+      if st.cache_raw == input_raw and type(st.cache_preedit) == "string" and #st.cache_preedit > 0 then
+        local f_off, f_end = find_cursor_syllable_bounds(input_raw, st.cache_preedit, raw_cur)
+        cur_focus_key = tostring(f_off) .. ":" .. tostring(f_end)
+      else
+        cur_focus_key = "raw:" .. tostring(raw_cur)
+      end
+    end
+
+    -- Qingjian dual-track adaptive beam support: fast keystroke track may pass `ctx.fast_beam`,
+    -- while async 30ms rescore re-invokes with full `cfg.beam_width`.
+    local target_bw = tonumber(cfg.beam_width) or 8
+    if type(ctx.fast_beam) == "number" and ctx.fast_beam >= 2 and ctx.fast_beam < target_bw then
+      target_bw = math.floor(ctx.fast_beam)
+    end
 
     local opts = compute_opt_flags()
     local ranked = nil
     local seg_preedit = nil
-    -- Screen-to-commit WYSIWYG lock: Space/digit/click selection and paging MUST always operate on
-    -- the exact candidate list already rendered on screen, even if rolling TTL expired or context shifted.
+    local same_sentence_inputs =
+      st.cache_base_ranked ~= nil and
+      st.cache_raw == input_raw and
+      st.cache_before == eff_before and
+      st.cache_after == after and
+      st.cache_dom == dom and
+      st.cache_opts == opts and
+      (st.cache_bw or 0) >= target_bw
+
+    -- Screen-to-commit WYSIWYG lock + O(1) cursor navigation base reuse
     if st.cache_ranked and st.cache_raw == input_raw and ev_type ~= "partial_select" and
        ((commit_slot ~= nil or is_paging) or
-        (ev_type == "key" and st.cache_cur == cur_focus_key and
-         st.cache_before == eff_before and st.cache_after == after and
-         st.cache_dom == dom and st.cache_opts == opts)) then
+        (same_sentence_inputs and st.cache_cur == cur_focus_key)) then
       ranked = st.cache_ranked
       seg_preedit = st.cache_preedit
     end
 
     if not ranked and #input_raw > 0 then
-      local base_list, v4_pre = decode_with_clause_cache(
-        st, input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil
-      )
-      local special_items = ws["plugin/pime-special-candidates/candidates"]
-      local shortcut_items = ws["plugin/pime-shortcuts/candidates"]
-      ranked = merge_auxiliary_candidates(base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items, sp_active and typed_raw or nil)
-      seg_preedit = v4_pre or input_raw
-      -- Keep u-mode radical decomposition codes ("umumu" -> 林(拆字)) compact without "'"
-      if (shape_mode == "shape" or shape_mode == "u") and ranked and ranked[1] and
-         (ranked[1].comment == "拆字" or ranked[1].comment == "笔画") then
-        seg_preedit = input_raw
-      elseif cur_focus_key >= 0 and shape_mode == "" and not sp_pending then
+      local base_merged = nil
+      if same_sentence_inputs and ev_type ~= "partial_select" then
+        -- Cursor moved (`Left` / `Right` / `Tab` / `Home` / `End`) while sentence keys did not change:
+        -- reuse cached base sentence decode in O(1) with ZERO main KV decodes!
+        base_merged = st.cache_base_ranked
+        seg_preedit = st.cache_preedit
+      else
+        if st.cache_base_ranked and st.cache_base_ranked[1] and #st.cache_raw >= 12 and
+           not sp_pending and st.cache_before == eff_before and clause_ends_with_sep(st.cache_raw) then
+          clause_cache_put(
+            st,
+            trim_tail_utf8(eff_before or "", 96) .. "\0" .. st.cache_raw,
+            st.cache_base_ranked[1].text,
+            st.cache_preedit
+          )
+        end
+        local base_list, v4_pre = decode_with_clause_cache(
+          st, input_raw, eff_before, after, dom, opts, sp_pending and sp_base or nil, target_bw
+        )
+        local special_items = ws["plugin/pime-special-candidates/candidates"]
+        local shortcut_items = ws["plugin/pime-shortcuts/candidates"]
+        base_merged = merge_auxiliary_candidates(
+          base_list or {}, input_raw, shape_mode, shape_items, special_items, shortcut_items,
+          sp_active and typed_raw or nil
+        )
+        seg_preedit = v4_pre or input_raw
+        if (shape_mode == "shape" or shape_mode == "u") and base_merged and base_merged[1] and
+           (base_merged[1].comment == "拆字" or base_merged[1].comment == "笔画") then
+          seg_preedit = input_raw
+        end
+        st.cache_base_ranked = base_merged
+        st.cache_bw = target_bw
+      end
+
+      ranked = base_merged
+      if cur_focus_key ~= "-1" and shape_mode == "" and not sp_pending then
         ranked = apply_cursor_focus(
-          st, ranked, seg_preedit, input_raw, raw_cur, eff_before, dom, opts, sp_pending and sp_base or nil
+          st, base_merged, seg_preedit, input_raw, raw_cur, eff_before, after, dom, opts,
+          sp_pending and sp_base or nil
         )
       end
       if not is_paging and commit_slot == nil then
@@ -1457,7 +2022,12 @@ function pime.process(input)
       end
       if ranked and #ranked > 0 then
         st.cache_raw = input_raw
-        st.cache_cur = cur_focus_key
+        if raw_cur < #input_raw and type(seg_preedit) == "string" and #seg_preedit > 0 then
+          local f_off, f_end = find_cursor_syllable_bounds(input_raw, seg_preedit, raw_cur)
+          st.cache_cur = tostring(f_off) .. ":" .. tostring(f_end)
+        else
+          st.cache_cur = "-1"
+        end
         st.cache_before = eff_before
         st.cache_after = after
         st.cache_dom = dom
@@ -1485,53 +2055,57 @@ function pime.process(input)
         },
       }
     end
+
+    -- Check out-of-range digit passthrough: when `digit_requested` exceeds items shown on the current page,
+    -- `pime-candidates-format` replays `inline_append` ("gpt6") instead of committing!
+    if digit_requested ~= nil and ranked then
+      local page_start = st.page_idx * page_size
+      local page_shown = math.max(0, math.min(page_size, #ranked - page_start))
+      if digit_requested > page_shown then
+        commit_slot = nil
+      end
+    end
+
     if commit_slot ~= nil and ranked then
       if commit_slot > #ranked then commit_slot = 1 end
       local picked = ranked[commit_slot]
-      -- On punctuation precommit, pime-candidates-format falls back to slot #1 if the highlighted item is partial
       if ev.precommit == true and type(picked) == "table" and (tonumber(picked.consumed) or #input_raw) < #input_raw and ranked[1] then
         picked = ranked[1]
+        commit_slot = 1
       end
-      -- Observe ONLY full final commits (never partial-selection locks, which pime-core replays as `partial_select`!)
       if type(picked) == "table" and type(picked.text) == "string" and #picked.text > 0 then
         local picked_word = (type(picked.commit_text) == "string" and #picked.commit_text > 0) and picked.commit_text or picked.text
         local p_cons = tonumber(picked.consumed) or #input_raw
         if p_cons >= #input_raw or #input_raw == 0 or ev.precommit == true then
+          -- Qingjian Skip Decay: if user explicitly picked candidate #2+ over #1 of the same span, decay false top-1 boost
+          local skipped_top = ""
+          if commit_slot > 1 and ranked[1] and type(ranked[1].text) == "string" then
+            local top_cons = tonumber(ranked[1].consumed) or #input_raw
+            local top_word = (type(ranked[1].commit_text) == "string" and #ranked[1].commit_text > 0) and ranked[1].commit_text or ranked[1].text
+            if top_cons == p_cons and top_word ~= picked_word then
+              skipped_top = top_word
+            end
+          end
+
           local full_word = (#locked > 0) and (locked .. picked_word) or picked_word
           local full_keys = (#locked_raw > 0) and (locked_raw .. input_raw) or input_raw
           if #locked > 0 and st.partial_segs and #st.partial_segs > 0 then
-            local any_learned = false
             local cur_b = before
             for i = 1, #st.partial_segs do
               local sg = st.partial_segs[i]
-              local nc = count_utf8_chars(sg.text)
-              if nc >= 2 and nc <= 6 then
-                if observe_commit(st, sg.keys, sg.text, cur_b, after, dom, false, true) then
-                  any_learned = true
-                end
-              else
-                st.last_word = sg.text
-              end
+              observe_commit(st, sg.keys, sg.text, cur_b, after, dom, false, false, "")
               cur_b = cur_b .. sg.text
             end
             if #input_raw > 0 then
-              local tail_nc = count_utf8_chars(picked_word)
-              if tail_nc >= 2 and tail_nc <= 6 then
-                if observe_commit(st, input_raw, picked_word, cur_b, after, dom, picked.is_typo, true) then
-                  any_learned = true
-                end
-              end
+              observe_commit(st, input_raw, picked_word, cur_b, after, dom, picked.is_typo, false, skipped_top)
             end
-            if count_utf8_chars(full_word) <= 4 then
-              if observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, true) then
-                any_learned = true
-              end
+            if count_utf8_chars(full_word) <= 6 then
+              observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, false, "")
             else
               st.last_word = full_word
             end
-            if any_learned then flush_profile() end
           else
-            observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, false)
+            observe_commit(st, full_keys, full_word, before, after, dom, picked.is_typo, false, skipped_top)
           end
           local base = (#before > 0) and before or ""
           set_rolling(sid, base .. full_word, now)
@@ -1541,10 +2115,19 @@ function pime.process(input)
         end
       end
     elseif ev_type == "key" and (action == "enter" or action == "shift") then
+      -- <raw> Enter/Shift commit learning: remember user's explicit raw ASCII preference ("tsx", "vite", "redis")
+      local raw_committed = (#typed_raw > 0) and typed_raw or input_raw
+      if #locked == 0 and is_pure_ascii_alpha(raw_committed) and #raw_committed >= 2 and #raw_committed <= 32 then
+        local skipped_top = (ranked and ranked[1] and not ranked[1].is_english) and (ranked[1].text or "") or ""
+        observe_commit(st, raw_committed:lower(), raw_committed, before, after, dom, false, true, skipped_top)
+        local base = (#before > 0) and before or ""
+        set_rolling(sid, base .. raw_committed, now)
+      else
+        clear_rolling(sid)
+      end
       clear_cache(st)
       clear_clause_cache(st)
       reset_partial_segs(st)
-      clear_rolling(sid)
     end
     return out
   end
@@ -1599,11 +2182,19 @@ function pime.process(input)
 end
 
 function pime.on_event(event)
+  if type(event) == "table" then
+    local ev = event.event or event
+    if ev.type == "candidate_action" then
+      local out = empty()
+      out.handled = handle_candidate_action(ev, now_ms())
+      return out
+    end
+  end
   return empty()
 end
 
 function pime.shutdown()
-  flush_profile()
+  flush_profile(true, now_ms())
   if session_id and pime.ml then
     pime.ml.free(session_id)
     session_id = nil

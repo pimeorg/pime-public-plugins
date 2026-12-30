@@ -20,6 +20,7 @@ namespace {
 constexpr uint32_t kScratchBytes = 16384;
 
 alignas(8) uint8_t g_scratch[kScratchBytes];
+DynBuf<char> g_vbefore_buf;
 
 bool g_enabled = true;
 bool g_inline_composing = false;
@@ -498,7 +499,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         after_len = 0;
     }
 
-    char vbefore_buf[512];
     const char* before = doc_before;
     uint32_t before_len = doc_before_len;
     if (inline_now) {
@@ -507,10 +507,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             comp_cur > composition_len) {
             comp_cur = composition_len;
         }
+        const uint32_t need_cap = doc_before_len + composition_len + 64u;
+        g_vbefore_buf.reserve(need_cap);
         before_len = build_inline_virtual_before(
             doc_before, doc_before_len, composition,
-            static_cast<uint32_t>(comp_cur), vbefore_buf, sizeof(vbefore_buf));
-        before = vbefore_buf;
+            static_cast<uint32_t>(comp_cur), g_vbefore_buf.data,
+            g_vbefore_buf.cap);
+        before = g_vbefore_buf.data;
 
         /* Reconcile quote open/close state against visible surrounding + active
          * composition prefix so Backspacing an inline quote stays in sync! */

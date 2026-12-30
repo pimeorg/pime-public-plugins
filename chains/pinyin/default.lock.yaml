@@ -10,8 +10,8 @@ plugins:
   version: 1.5.1
   code_hash: sha256:31eb5561923bef7dcef68f71eed91c1211df82e213fc6f2d7757a653d947ca62
 - id: pime-pinyin-parse
-  version: 1.10.1
-  code_hash: sha256:481f52a7e5c24e1916310a26f2f75c12b7b03f44633a96c741523fbb75f882bd
+  version: 1.10.2
+  code_hash: sha256:15baa565b6c5c2a2936ec66799ba59254aa2da8442c3ce0ef844a4f280201718
 - id: pime-shape-parse
   version: 1.0.2
   code_hash: sha256:0e479a8b9430663771ae50e822c541e1a62cd467e2d39906b9237fe7e140427e
@@ -40,8 +40,8 @@ plugins:
   version: 1.0.2
   code_hash: sha256:345419711bd8b60ee54a84b06619ecdd8b0b4234b4fc99cab5018649fa4507e8
 - id: pime-candidates-format
-  version: 1.7.7
-  code_hash: sha256:becf6a4dda1b2b6afa2699b753944ea4167e0595e149eb267cd09ebbb64a74d9
+  version: 1.7.8
+  code_hash: sha256:6a58d16e864b08eca9a49b582499d2167644abf5d11041966d2df106c6d1d21b
 - id: pime-learn-user-dict
   version: 1.2.2
   code_hash: sha256:dcd29f1bace34e66be1da2288565b445594a7ec707cee58f8b6d61a59dcae031

@@ -10,5 +10,5 @@ plugins:
   version: 1.5.1
   code_hash: sha256:31eb5561923bef7dcef68f71eed91c1211df82e213fc6f2d7757a653d947ca62
 - id: pime-punctuation-zh
-  version: 2.4.0
-  code_hash: sha256:847d559e054f54d7e41c9e5a2eb732dbce07e8aa14f8ad7d0723f16dc7e428e5
+  version: 2.4.1
+  code_hash: sha256:921116b22c3c4356e5a6a115a85b582194ac210a069b4a93ff5a677f253c3ef5

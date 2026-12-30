@@ -1,0 +1,12 @@
+name: page0-minus-emits-inline-append
+event: { type: key, keycode: 189, text: "-" }
+workspace:
+  plugin/pime-keymap-default/action: pageup
+  plugin/pime-pinyin-parse/raw: utf
+  plugin/pime-neural-context/candidates:
+    - { text: UTF, score: 9000 }
+# 首页（page=0）无法继续向前翻页时按 '-'：自动回放 inline_append("-") 组入 "utf-8"。
+expect:
+  handled: true
+  commands:
+    - { type: inline_append, text: "-" }

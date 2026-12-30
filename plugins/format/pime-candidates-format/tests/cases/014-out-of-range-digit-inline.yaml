@@ -1,0 +1,15 @@
+name: out-of-range-digit-emits-inline-append
+event: { type: key, keycode: 54 }
+workspace:
+  plugin/pime-keymap-default/action: digit
+  plugin/pime-keymap-default/digit: 6
+  plugin/pime-pinyin-parse/raw: gpt
+  plugin/pime-neural-context/candidates:
+    - { text: GPT, score: 9500 }
+    - { text: 狗屁通, score: 3000 }
+    - { text: 高平台, score: 1200 }
+# 当前页只有 3 个候选时按数字 6：不吞键、不清空组句，回放 inline_append("6") 落入编码串 ("gpt6")。
+expect:
+  handled: true
+  commands:
+    - { type: inline_append, text: "6" }
