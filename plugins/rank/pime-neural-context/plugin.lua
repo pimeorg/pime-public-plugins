@@ -1,4 +1,4 @@
--- pime-neural-context 2.4.2: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.4.3: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Zero hardcoded session/cache/length limits: dynamic TTL-swept sessions & unbounded clause cache
@@ -811,10 +811,12 @@ local function tier_and_enrich_candidates(list, input_raw, eff_before)
     end
   end
 
+  -- Logical Page-1 tiering size (decoupled from host prefetch window budget like 25)
+  local tier_psize = (page_size >= 4 and page_size <= 9) and page_size or 5
+
   -- Single-syllable input: all Chinese items are full-span single chars; add circled number ①..⑩ at end of Page 1
   if #word_partials == 0 and #char_partials == 0 then
-    local psize = math.max(5, page_size)
-    for i = 1, math.min(psize - 1, #full_items) do
+    for i = 1, math.min(tier_psize - 1, #full_items) do
       local sym = CIRCLED_NUMBERS[full_items[i].text]
       if sym then
         local exists = false
@@ -822,7 +824,7 @@ local function tier_and_enrich_candidates(list, input_raw, eff_before)
           if full_items[j].text == sym then exists = true; break end
         end
         if not exists then
-          local slot = math.min(psize, #full_items + 1)
+          local slot = math.min(tier_psize, #full_items + 1)
           table.insert(full_items, slot, {
             text = sym,
             consumed = full_len,
@@ -838,8 +840,7 @@ local function tier_and_enrich_candidates(list, input_raw, eff_before)
   end
 
   -- Multi-syllable input: enforce `整句 > 词 > 单字` without interleaving, AND guarantee
-  -- Page 1 (`psize`) avoids whole-sentence flooding and exposes prefix words + a single char!
-  local psize = math.max(5, page_size)
+  -- logical Page 1 (`tier_psize`) avoids whole-sentence flooding and exposes prefix words + a single char!
   local top1_chars = count_utf8_chars(top1.text)
   local is_long_sentence = (top1_chars >= 5)
 
@@ -847,25 +848,25 @@ local function tier_and_enrich_candidates(list, input_raw, eff_before)
   local fi, wi, ci = 1, 1, 1
 
   if is_long_sentence then
-    -- Qingjian `sentence_display_limit = 2`: keep top 2 whole-sentence candidates on Page 1,
-    -- followed on Page 1 by up to (psize - 3) prefix words and 1 single char (if available)
-    local lead_sentences = math.min(2, #full_items)
+    -- Keep top 3 distinct whole-sentence candidates upfront (matching adaptive multi-row display),
+    -- followed by up to 2 top prefix words and 1 single char before remaining whole-sentence candidates
+    local lead_sentences = math.min(3, #full_items)
     for _ = 1, lead_sentences do
       out[#out + 1] = full_items[fi]; fi = fi + 1
     end
     local reserve_char = (#char_partials > 0) and 1 or 0
-    local word_slots = math.max(0, psize - #out - reserve_char)
+    local word_slots = math.min(2, math.max(1, tier_psize - #out - reserve_char))
     for _ = 1, math.min(word_slots, #word_partials) do
       out[#out + 1] = word_partials[wi]; wi = wi + 1
     end
-    if reserve_char > 0 and #out < psize then
+    if reserve_char > 0 then
       out[#out + 1] = char_partials[ci]; ci = ci + 1
     end
   else
     -- 2..4 syllable word/phrase: keep top full-span homophone words + prefix words on Page 1,
     -- reserving the last slot of Page 1 for the top first-syllable single char (`keep_single_char_on_first_page`)
     local reserve_char = (#char_partials > 0) and 1 or 0
-    local page1_word_cap = math.max(1, psize - reserve_char)
+    local page1_word_cap = math.max(1, tier_psize - reserve_char)
     while fi <= #full_items and #out < page1_word_cap do
       out[#out + 1] = full_items[fi]; fi = fi + 1
     end
@@ -1472,22 +1473,70 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
   local out = { top_full }
   local seen_disp = {}
 
-  -- Compute right-side FIM context after the focused syllable when `top_full.text` aligns 1-to-1 with segments
+  -- Compute right-side FIM context after any segment cut index `after_seg_count` (0..n_segs)
   local n_segs = #cuts - 1
   local top_chars = count_utf8_chars(top_full.text)
   local aligned_one_to_one = (n_segs > 0 and top_chars == n_segs and not input_raw:find("[^a-z']"))
-  local syl_fim_after = ""
-  if cfg.enable_fim then
-    if aligned_one_to_one and seg_idx <= top_chars then
-      syl_fim_after = trim_after_sentence(drop_first_utf8_chars(top_full.text, seg_idx) .. (after or ""))
-    elseif syl_end >= #input_raw then
-      syl_fim_after = after or ""
+  local is_long_preedit = (#input_raw > 36)
+  local focus_bw = is_long_preedit and 3 or 6
+  local function fim_after_seg(after_seg_count, end_byte)
+    if not cfg.enable_fim then return "" end
+    if aligned_one_to_one and after_seg_count <= top_chars then
+      local right_mid = slice_utf8_prefix_chars(drop_first_utf8_chars(top_full.text, after_seg_count), 8)
+      return trim_after_sentence(right_mid .. ((end_byte >= #input_raw) and (after or "") or ""))
+    elseif end_byte >= #input_raw then
+      return trim_after_sentence(after or "")
     end
+    return ""
   end
+  local syl_fim_after = fim_after_seg(seg_idx, syl_end)
 
   if focus_off == 0 then
     seen_disp[top_full.text] = true
-    for i = 2, math.min(#ranked, 6) do
+    -- Targeted 2-syllable local FIM decode at start of sentence (e.g. `|zhe'shi'wei'xin...` -> `这是` ahead of single chars)
+    if not is_long_preedit and seg_idx + 1 < n_segs then
+      local span2_end = cuts[seg_idx + 2]
+      if span2_end and span2_end > #cur_syl and span2_end < #input_raw and span2_end <= 14 then
+        local span2_raw = input_raw:sub(1, span2_end)
+        local w2_res = pime.ml.run(session_id, {
+          op = "decode",
+          role = "focus",
+          keys = span2_raw,
+          before = eff_before,
+          after = fim_after_seg(seg_idx + 1, span2_end),
+          domain = dom,
+          beam_width = focus_bw,
+          top_k = 10,
+          temperature = temp,
+          opt_flags = opts,
+          use_user = use_u,
+        })
+        if type(w2_res) == "table" and type(w2_res.items) == "table" then
+          local added_w2 = 0
+          for i = 1, #w2_res.items do
+            local it = w2_res.items[i]
+            if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not it.is_typo and not seen_disp[it.text] then
+              local ic = tonumber(it.consumed) or #span2_raw
+              if ic >= #span2_raw and count_utf8_chars(it.text) >= 2 then
+                local c_cons = normalize_consumed(span2_end, #input_raw, shuangpin_base)
+                if c_cons < #input_raw then
+                  seen_disp[it.text] = true
+                  out[#out + 1] = {
+                    text = it.text,
+                    consumed = c_cons,
+                    score = math.floor((tonumber(it.prob) or 0) * 9300),
+                    comment = "",
+                  }
+                  added_w2 = added_w2 + 1
+                  if added_w2 >= 3 then break end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    for i = 2, math.min(#ranked, 8) do
       local r = ranked[i]
       local rc = tonumber(r.consumed) or #input_raw
       if rc > #cur_syl and rc < #input_raw and not seen_disp[r.text] then
@@ -1504,7 +1553,7 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
         before = eff_before,
         after = syl_fim_after,
         domain = dom,
-        beam_width = 4,
+        beam_width = focus_bw,
         top_k = 24,
         temperature = temp,
         opt_flags = opts,
@@ -1551,21 +1600,28 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
   if #pref_text == 0 then return ranked end
 
   local suf_raw = input_raw:sub(focus_off + 1)
-  -- Snap lookahead cleanly to a 3..4-syllable local phrase window (12..18 bytes) for <20ms focus response!
+  -- Snap lookahead cleanly to a 3..5-syllable local phrase window (12..22 bytes, strict cap 18 fallback!)
   local suf_limit = #suf_raw
-  if suf_limit > 18 then
+  local end_cut_idx = nil
+  if suf_limit <= 22 then
+    end_cut_idx = #cuts
+  else
     suf_limit = 18
     for i = seg_idx + 1, #cuts do
       local span = cuts[i] - focus_off
       if span >= 12 then
-        suf_limit = span
+        if span <= 22 then
+          suf_limit = span
+          end_cut_idx = i
+        end
         break
       end
     end
   end
   local suf_query = suf_raw:sub(1, suf_limit)
-  local suf_before = trim_tail_utf8((eff_before or "") .. pref_text, 160)
-  local suf_after = (cfg.enable_fim and suf_limit >= #suf_raw) and (after or "") or ""
+  local suf_before = trim_tail_utf8((eff_before or "") .. pref_text, is_long_preedit and 128 or 192)
+  local suf_after = (not is_long_preedit and end_cut_idx) and fim_after_seg(end_cut_idx - 1, focus_off + suf_limit)
+                    or ((cfg.enable_fim and suf_limit >= #suf_raw) and trim_after_sentence(after or "") or "")
 
   local suf_res = pime.ml.run(session_id, {
     op = "decode",
@@ -1574,8 +1630,8 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
     before = suf_before,
     after = suf_after,
     domain = dom,
-    beam_width = 3,
-    top_k = 12,
+    beam_width = focus_bw,
+    top_k = is_long_preedit and 12 or 20,
     temperature = temp,
     opt_flags = opts,
     use_user = use_u,
@@ -1585,7 +1641,7 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
       local it = suf_res.items[i]
       if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not it.is_typo then
         local ic = tonumber(it.consumed) or #suf_query
-        if not (suf_limit < #suf_raw and ic >= #suf_query) then
+        if not (is_long_preedit and suf_limit < #suf_raw and ic >= #suf_query) then
           local tot_c = normalize_consumed(focus_off + ic, #input_raw, shuangpin_base)
           local c_word = pref_text .. it.text
           if not (tot_c >= #input_raw and c_word == top_full.text) and not seen_disp[it.text] then
@@ -1603,15 +1659,61 @@ local function apply_cursor_focus(st, ranked, seg_preedit, input_raw, raw_cur, e
     end
   end
 
+  -- Targeted 2-syllable word FIM decode right at cursor (`zhe'shi'|wei'xin'shu'ru'fa` -> `微信` ahead of 20 single chars)
+  if not is_long_preedit and seg_idx + 1 <= n_segs then
+    local span2_end = cuts[seg_idx + 2]
+    if span2_end and (span2_end - focus_off) > #cur_syl and (span2_end - focus_off) < suf_limit and (span2_end - focus_off) <= 14 then
+      local span2_raw = input_raw:sub(focus_off + 1, span2_end)
+      local w2_res = pime.ml.run(session_id, {
+        op = "decode",
+        role = "focus",
+        keys = span2_raw,
+        before = suf_before,
+        after = fim_after_seg(seg_idx + 1, span2_end),
+        domain = dom,
+        beam_width = focus_bw,
+        top_k = 10,
+        temperature = temp,
+        opt_flags = opts,
+        use_user = use_u,
+      })
+      if type(w2_res) == "table" and type(w2_res.items) == "table" then
+        local added_w2 = 0
+        for i = 1, #w2_res.items do
+          local it = w2_res.items[i]
+          if type(it) == "table" and type(it.text) == "string" and #it.text > 0 and not it.is_typo and not seen_disp[it.text] then
+            local ic = tonumber(it.consumed) or #span2_raw
+            if ic >= #span2_raw and count_utf8_chars(it.text) >= 2 then
+              local tot_c = normalize_consumed(span2_end, #input_raw, shuangpin_base)
+              local c_word = pref_text .. it.text
+              if not (tot_c >= #input_raw and c_word == top_full.text) then
+                seen_disp[it.text] = true
+                out[#out + 1] = {
+                  text = it.text,
+                  commit_text = c_word,
+                  consumed = tot_c,
+                  score = math.floor((tonumber(it.prob) or 0) * 9100),
+                  comment = "",
+                }
+                added_w2 = added_w2 + 1
+                if added_w2 >= 3 then break end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   if #cur_syl < #suf_raw then
     local syl_res = pime.ml.run(session_id, {
       op = "decode",
       role = "focus",
       keys = cur_syl,
       before = suf_before,
-      after = syl_fim_after,
+      after = is_long_preedit and suf_after or syl_fim_after,
       domain = dom,
-      beam_width = 4,
+      beam_width = is_long_preedit and 3 or 6,
       top_k = 24,
       temperature = temp,
       opt_flags = opts,
@@ -1736,14 +1838,25 @@ function pime.process(input)
   local host_before = ctx.surrounding_before or ""
   local host_after = (cfg.enable_fim and ctx.surrounding_after) or ""
   if ev_type == "surrounding" then
-    host_before = ev.before or host_before
-    host_after = (cfg.enable_fim and (ev.after or host_after)) or ""
+    host_before = ev.before or ""
+    host_after = (cfg.enable_fim and (ev.after or "")) or ""
     maybe_idle_flush(now)
+    clear_cache(st)
     if host_before == "\n" or host_before:match("[\r\n]%s*$") then
-      clear_cache(st)
+      host_before = ""
       clear_clause_cache(st)
       clear_rolling(sid)
-      return out
+      if #host_after == 0 then
+        if st.idle_preds then
+          out.commands = { { type = "hide_candidates" } }
+        end
+        st.idle_preds = nil
+        return out
+      end
+    elseif #host_before > 0 then
+      set_rolling(sid, host_before, now)
+    elseif #host_after > 0 then
+      clear_rolling(sid)
     end
   elseif host_before == "\n" or host_before:match("[\r\n]%s*$") then
     host_before = ""
@@ -1751,20 +1864,22 @@ function pime.process(input)
 
   local before = host_before
   local after = host_after
-  if #host_before > 0 then
-    local r = rolling[sid]
-    if is_fresh(r, now) and #r.text > #host_before and
-       r.text:sub(-#host_before) == host_before then
-      before = r.text
-      r.ts = now
-    else
-      set_rolling(sid, host_before, now)
-      before = host_before
-    end
-  elseif #host_after == 0 then
-    local r = rolling[sid]
-    if is_fresh(r, now) then
-      before = r.text
+  if ev_type ~= "surrounding" then
+    if #host_before > 0 then
+      local r = rolling[sid]
+      if #host_after == 0 and #host_before >= 48 and is_fresh(r, now) and
+         #r.text > #host_before and r.text:sub(-#host_before) == host_before then
+        before = r.text
+        r.ts = now
+      else
+        set_rolling(sid, host_before, now)
+        before = host_before
+      end
+    elseif #host_after == 0 then
+      local r = rolling[sid]
+      if is_fresh(r, now) then
+        before = r.text
+      end
     end
   end
   if #before > 0 then
@@ -2134,7 +2249,10 @@ function pime.process(input)
 
   -- 6. Idle surrounding update -> arbitrary-position Cursor FIM / next-word association
   if cfg.predict_enabled and #input_raw == 0 and #locked == 0 and ev_type == "surrounding" then
-    if #before == 0 and #after == 0 then
+    if #before == 0 then
+      if st.idle_preds then
+        out.commands = { { type = "hide_candidates" } }
+      end
       st.idle_preds = nil
       return out
     end
