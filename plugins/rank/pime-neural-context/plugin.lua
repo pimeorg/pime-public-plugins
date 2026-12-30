@@ -1,4 +1,4 @@
--- pime-neural-context 2.4.3: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.4.4: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Zero hardcoded session/cache/length limits: dynamic TTL-swept sessions & unbounded clause cache
@@ -864,10 +864,11 @@ local function tier_and_enrich_candidates(list, input_raw, eff_before)
     end
   else
     -- 2..4 syllable word/phrase: keep top full-span homophone words + prefix words on Page 1,
-    -- reserving the last slot of Page 1 for the top first-syllable single char (`keep_single_char_on_first_page`)
+    -- always surfacing at least 1 multi-char prefix word (`word_partials[1]`) ahead of any single char (`char_partials[1]`)!
     local reserve_char = (#char_partials > 0) and 1 or 0
     local page1_word_cap = math.max(1, tier_psize - reserve_char)
-    while fi <= #full_items and #out < page1_word_cap do
+    local full_page1_cap = (#word_partials > 0 and page1_word_cap >= 3) and (page1_word_cap - 1) or page1_word_cap
+    while fi <= #full_items and #out < full_page1_cap do
       out[#out + 1] = full_items[fi]; fi = fi + 1
     end
     while wi <= #word_partials and #out < page1_word_cap do
