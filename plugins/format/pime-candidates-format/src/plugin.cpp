@@ -523,14 +523,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 index = page_start + static_cast<uint32_t>(digit) - 1;
                 commit = true;
             } else if (has_composition) {
-                /* Qingjian out-of-range digit passthrough: when the current
-                 * page shows fewer than `digit` items (e.g. 3 candidates for
-                 * "gpt" and key '6' is pressed), append '6' inline ("gpt6")
-                 * instead of dropping or wiping the active composition. */
+                /* Out-of-range main-row digit selection is a clean no-op:
+                 * never fabricate inline_append to pollute the active pinyin
+                 * composition. Explicit Alt+0..9 and Numpad remain handled
+                 * upstream as inline digits. */
                 reply.handled = true;
-                reply.command = 6;
-                reply.inline_ch[0] = static_cast<char>('0' + digit);
-                reply.inline_len = 1;
+                reply.command = 0;
                 return respond(out, cap, out_len, reply);
             }
         }

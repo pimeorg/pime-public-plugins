@@ -1,0 +1,12 @@
+name: full-code-push-commits-top
+event: { type: text, text: a }
+state: { buf: hapi }
+settings: { max_code: 4 }
+expect:
+  handled: true
+  state: { buf: a }
+  workspace:
+    - { k: code, v: a }
+  commands:
+    - { type: commit, text: 的 }
+    - { type: set_composition, text: a, cursor: 1 }

@@ -1,0 +1,14 @@
+name: empty-code-precommit-clears-and-beeps
+event: { type: key, keycode: 32, precommit: true }
+state: { buf: wqvb }
+workspace:
+  plugin/pime-keymap-default/action: space
+expect:
+  handled: true
+  state: { buf: "" }
+  workspace:
+    - { k: code, v: "" }
+  commands:
+    - { type: set_composition, text: "", cursor: 0 }
+    - { type: hide_candidates }
+    - { type: beep }

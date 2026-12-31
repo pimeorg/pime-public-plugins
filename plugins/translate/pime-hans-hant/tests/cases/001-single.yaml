@@ -9,4 +9,4 @@ expect:
   workspace:
     - k: candidates
       v:
-        - { text: 我們, source: hans-hant, comment: 繁体 }
+        - { text: 我們, source: hans-hant }

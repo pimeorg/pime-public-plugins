@@ -1,6 +1,6 @@
 description: 仓颉：累积字母码并写入 workspace
 id: pime-cangjie-parse
-version: 1.0.4
+version: 1.1.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -12,8 +12,9 @@ after: pime-keymap-default
 platforms: [windows-x64, windows-arm64, macos-x64, macos-arm64,
             linux-x64, linux-arm64, android-arm64, android-x64, ios-arm64, ios-x64, harmony-arm64, harmony-x64]
 entry: pime_process
-capabilities: [input.read, workspace]
+capabilities: [input.read, workspace, asset.read]
 requires: []
+assets: [cangjie.dict]
 limits:
   memory_mb: 8
   instructions: 1000000
@@ -26,3 +27,4 @@ limits:
 budget: { sync_us: 30, async_ms: 20 }
 settings:
   - { key: max_code, type: int, default: 5 }
+  - { key: auto_commit, type: bool, default: true }

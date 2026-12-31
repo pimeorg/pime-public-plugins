@@ -101,6 +101,16 @@ bool best_exact(const char* code, uint32_t len, uint32_t* matches,
     return best_text != nullptr;
 }
 
+/* Returns true when `code` has at least one exact or prefix match in wubi.dict. */
+bool has_any_match(const char* code, uint32_t len) {
+    if (len == 0 || !load_dict()) return false;
+    Dict dict;
+    dict.load(reinterpret_cast<const char*>(g_dict), g_dict_len);
+    bool found = false;
+    dict.prefix(code, len, [&](const DictEntry&) { found = true; });
+    return found;
+}
+
 bool is_pinyin_code(const char* buffer, uint32_t len) {
     return g_pinyin_lookup && len > 0 && buffer[0] == 'z';
 }
@@ -108,7 +118,7 @@ bool is_pinyin_code(const char* buffer, uint32_t len) {
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* buffer, uint32_t len, bool handled,
                     bool commit_phase, const char* commit_text,
-                    uint32_t commit_len) {
+                    uint32_t commit_len, bool beep = false) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -127,7 +137,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     w.text(buffer, len);
 
     w.key("handled");
-    w.boolean(commit_text ? true : handled);
+    w.boolean((commit_text || beep) ? true : handled);
 
     w.key("commands");
     if (commit_text) {
@@ -139,19 +149,15 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     } else if (commit_phase) {
         w.array(0);
     } else if (len > 0) {
-        w.array(1);
-        w.map(3);
-        w.key("type");
-        w.text("set_composition");
-        w.key("text");
-        w.text(buffer, len);
-        w.key("cursor");
-        w.u64(len);
-    } else if (handled) {
+        w.array(beep ? 2 : 1);
+        cmd_set_composition(w, buffer, len, len);
+        if (beep) cmd_beep(w);
+    } else if (handled || beep) {
         /* The composition is gone: finish it in the editor and drop the bar. */
-        w.array(2);
+        w.array(beep ? 3 : 2);
         cmd_set_composition(w, "", 0, 0);
         cmd_hide_candidates(w);
+        if (beep) cmd_beep(w);
     } else {
         w.array(0);
     }
@@ -176,12 +182,15 @@ bool push_code(const char* buffer, uint32_t len, const char** text,
 
 struct AppendResult {
     bool changed = false;
+    bool beep = false;
     const char* commit_text = nullptr;
     uint32_t commit_len = 0;
 };
 
 /* Appends lowercase letters. In pinyin mode the code may exceed four letters;
- * otherwise a full code is pushed before the next letter is taken. */
+ * otherwise a full code with an exact match is pushed before the next letter
+ * is taken, while an empty-code (no exact match) keeps the 4 letters and emits
+ * a beep instead of silently wiping them. */
 AppendResult append(char* buffer, uint32_t* len, const char* text,
                     uint32_t text_len) {
     AppendResult result;
@@ -193,13 +202,20 @@ AppendResult append(char* buffer, uint32_t* len, const char* text,
         const bool pinyin = is_pinyin_code(buffer, *len);
         const uint32_t limit = pinyin ? g_max_pinyin : g_max_code;
         if (*len >= limit) {
-            if (!g_auto_commit || pinyin) break;
+            if (!g_auto_commit || pinyin) {
+                result.beep = true;
+                break;
+            }
             const char* pushed = nullptr;
             uint32_t pushed_len = 0;
-            if (push_code(buffer, *len, &pushed, &pushed_len)) {
-                result.commit_text = pushed;
-                result.commit_len = pushed_len;
+            if (!push_code(buffer, *len, &pushed, &pushed_len)) {
+                /* Empty-code protection: keep current 4-letter code and beep
+                 * instead of silently clearing and swallowing the code. */
+                result.beep = true;
+                break;
             }
+            result.commit_text = pushed;
+            result.commit_len = pushed_len;
             *len = 0;
         }
         buffer[(*len)++] = c;
@@ -244,6 +260,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     char buffer[kMaxCode];
     uint32_t len = load_buffer(frame, buffer);
     bool handled = false;
+    bool beep = false;
     const char* commit_text = nullptr;
     uint32_t commit_len = 0;
 
@@ -293,14 +310,27 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                    text_is(action, action_len, "enter") ||
                    text_is(action, action_len, "shift") ||
                    (text_is(action, action_len, "digit") && len > 0)) {
-            /* format commits the highlighted candidate on these keys. */
-            commit_phase = true;
+            bool is_precommit = false;
+            frame.event.boolean("precommit", &is_precommit);
+            if (is_precommit && len > 0 && !is_pinyin_code(buffer, len) &&
+                !has_any_match(buffer, len)) {
+                /* Punctuation precommit on an empty Wubi code: clear the
+                 * invalid code and beep instead of committing raw code letters
+                 * ahead of the punctuation. */
+                len = 0;
+                handled = true;
+                beep = true;
+            } else {
+                /* format commits the highlighted candidate on these keys. */
+                commit_phase = true;
+            }
         } else {
             const char* text = nullptr;
             uint32_t text_len = 0;
             if (frame.event_text(&text, &text_len)) {
                 AppendResult appended = append(buffer, &len, text, text_len);
-                handled = appended.changed;
+                handled = appended.changed || appended.beep;
+                beep = appended.beep;
                 commit_text = appended.commit_text;
                 commit_len = appended.commit_len;
             }
@@ -323,7 +353,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     }
 
     return respond(out, cap, out_len, buffer, len, handled, commit_phase,
-                   commit_text, commit_len);
+                   commit_text, commit_len, beep);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,

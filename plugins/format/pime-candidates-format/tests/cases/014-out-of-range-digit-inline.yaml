@@ -1,4 +1,4 @@
-name: out-of-range-digit-emits-inline-append
+name: out-of-range-digit-noop
 event: { type: key, keycode: 54 }
 workspace:
   plugin/pime-keymap-default/action: digit
@@ -8,8 +8,7 @@ workspace:
     - { text: GPT, score: 9500 }
     - { text: 狗屁通, score: 3000 }
     - { text: 高平台, score: 1200 }
-# 当前页只有 3 个候选时按数字 6：不吞键、不清空组句，回放 inline_append("6") 落入编码串 ("gpt6")。
+# 当前页只有 3 个候选时按主键盘数字 6：越界选词作为空操作忽略，绝不污染拼音串。
 expect:
   handled: true
-  commands:
-    - { type: inline_append, text: "6" }
+  commands: []

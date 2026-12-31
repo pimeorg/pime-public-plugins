@@ -23,8 +23,8 @@ using namespace pimeplug;
 
 namespace {
 
-constexpr uint32_t kScratchBytes = 65536;
-constexpr uint32_t kMaxItems = 200;
+constexpr uint32_t kScratchBytes = 131072;
+constexpr uint32_t kMaxItems = 512;
 constexpr uint32_t kMaxText = 192;
 constexpr uint32_t kMaxTable = 16384;
 constexpr uint32_t kMaxKeyChars = 6;
@@ -35,8 +35,8 @@ alignas(8) uint8_t g_table[kMaxTable];
 uint32_t g_table_len = 0;
 bool g_loaded = false;
 bool g_enabled = false;
-bool g_comment = true;
-uint32_t g_max_candidates = 128;
+bool g_comment = false;
+uint32_t g_max_candidates = 512;
 
 struct Item {
     char text[kMaxText];
@@ -301,8 +301,8 @@ extern "C" {
 
 PIME_EXPORT pime_status pime_init(const uint8_t* config, uint32_t len) {
     g_enabled = false;
-    g_comment = true;
-    g_max_candidates = 128;
+    g_comment = false;
+    g_max_candidates = 512;
     if (!config || !len) return PIME_OK;
     MapView root = MapView::of(Span{config, config + len});
     MapView settings = MapView::of(root.get("settings"));
@@ -370,8 +370,8 @@ PIME_EXPORT void pime_shutdown(void) {
     g_loaded = false;
     g_table_len = 0;
     g_enabled = false;
-    g_comment = true;
-    g_max_candidates = 128;
+    g_comment = false;
+    g_max_candidates = 512;
 }
 
 PIME_EXPORT uint32_t pime_scratch_ptr(void) {

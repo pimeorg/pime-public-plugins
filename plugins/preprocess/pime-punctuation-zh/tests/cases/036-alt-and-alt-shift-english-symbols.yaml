@@ -9,33 +9,28 @@ steps:
       state: { quote_open: true }
   - event: { type: key, keycode: 188, modifiers: 4 }
     expect:
-      handled: true
-      commands:
-        - { type: commit, text: "," }
+      handled: false
+      commands: []
       state: { quote_open: true }
   - event: { type: key, keycode: 49, modifiers: 5 }
     expect:
-      handled: true
-      commands:
-        - { type: commit, text: "!" }
+      handled: false
+      commands: []
       state: { quote_open: true }
   - event: { type: key, keycode: 191, modifiers: 5 }
     expect:
-      handled: true
-      commands:
-        - { type: commit, text: "?" }
+      handled: false
+      commands: []
       state: { quote_open: true }
   - event: { type: key, keycode: 188, modifiers: 5 }
     expect:
-      handled: true
-      commands:
-        - { type: commit, text: "<" }
+      handled: false
+      commands: []
       state: { quote_open: true }
   - event: { type: key, keycode: 222, modifiers: 5 }
     expect:
-      handled: true
-      commands:
-        - { type: commit, text: "\"" }
+      handled: false
+      commands: []
       state: { quote_open: true }
   - event: { type: text, text: "\"" }
     expect:

@@ -16,3 +16,4 @@ plugins:
       settings: { max_candidates: 32 } }
   - { id: pime-clipboard, after: pime-rank-default, role: predict }
   - { id: pime-candidates-format, after: pime-clipboard, role: format, settings: { page_size: 5 } }
+  - { id: pime-app-mode, after: pime-candidates-format, role: learn }

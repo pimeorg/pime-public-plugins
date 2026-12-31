@@ -1,0 +1,12 @@
+name: full-code-empty-keeps-and-beeps
+event: { type: text, text: a }
+state: { buf: zzzzz }
+settings: { max_code: 5 }
+expect:
+  handled: true
+  state: { buf: zzzzz }
+  workspace:
+    - { k: code, v: zzzzz }
+  commands:
+    - { type: set_composition, text: zzzzz, cursor: 5 }
+    - { type: beep }

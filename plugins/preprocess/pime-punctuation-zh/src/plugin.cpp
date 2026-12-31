@@ -449,18 +449,17 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     uint64_t modifiers = 0;
     frame.event.uint("modifiers", &modifiers);
     /* Alt (modifiers == 4) and Alt+Shift (modifiers == 5) explicitly produce
-     * English half-width symbols in Chinese mode: direct commit when idle, or
-     * inline into the candidate bar when composing. */
+     * English half-width symbols only while composing (inline into the
+     * candidate bar). When idle, pass through so host shortcuts (Excel Alt+=,
+     * Terminal Alt+Shift++/-, IDE Alt+/) are never hijacked. */
     if ((modifiers & 4ull) != 0 && (modifiers & (2ull | 8ull)) == 0) {
-        const char alt_sym = alt_english_symbol(frame, modifiers);
-        if (alt_sym != 0) {
-            if (composing_body) {
+        if (composing_body) {
+            const char alt_sym = alt_english_symbol(frame, modifiers);
+            if (alt_sym != 0) {
                 return respond(out, cap, out_len, quote_open, has_quote,
                                squote_open, has_squote, nullptr, 0, false,
                                false, &alt_sym, 1, &alt_sym, 1);
             }
-            return respond(out, cap, out_len, quote_open, has_quote,
-                           squote_open, has_squote, &alt_sym, 1, true);
         }
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
                        has_squote, nullptr, 0, false);

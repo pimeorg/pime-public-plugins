@@ -1,11 +1,12 @@
-name: full-code-restarts
+name: empty-full-code-keeps-and-beeps
 event: { type: text, text: g }
 state: { buf: wqvb }
 settings: { max_code: 4 }
 expect:
   handled: true
-  state: { buf: g }
+  state: { buf: wqvb }
   workspace:
-    - { k: code, v: g }
+    - { k: code, v: wqvb }
   commands:
-    - { type: set_composition, text: g, cursor: 1 }
+    - { type: set_composition, text: wqvb, cursor: 4 }
+    - { type: beep }
