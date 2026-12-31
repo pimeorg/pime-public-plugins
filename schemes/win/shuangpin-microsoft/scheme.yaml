@@ -3,7 +3,7 @@ api: 1
 id: shuangpin-microsoft
 name: 双拼 · 微软
 description: 微软双拼（桌面 · V4 神经整句 + 百万词库）
-version: 2.2.5
+version: 2.2.6
 chain: shuangpin-microsoft.cbor
 plugins:
   - { id: pime-keymap-default, version: 1.5.1 }
@@ -14,7 +14,7 @@ plugins:
   - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }
   - { id: pime-shape-translate, version: 1.0.3 }
-  - { id: pime-neural-context, version: 2.4.4 }
+  - { id: pime-neural-context, version: 2.4.5 }
   - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }

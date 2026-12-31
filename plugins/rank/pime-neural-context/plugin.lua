@@ -1232,7 +1232,7 @@ end
 
 local function find_last_clause_split(s, max_end)
   local limit = max_end or (#s - 1)
-  if limit < 12 then return nil end
+  if limit < 5 then return nil end
   local best_e = nil
   for i = 1, #CLAUSE_SEPS do
     local sep = CLAUSE_SEPS[i]
@@ -1240,7 +1240,7 @@ local function find_last_clause_split(s, max_end)
     while pos <= limit do
       local f, e = s:find(sep, pos, true)
       if not f or e > limit then break end
-      if e >= 12 and (not best_e or e > best_e) then
+      if e >= 5 and (not best_e or e > best_e) then
         best_e = e
       end
       pos = e + 1
@@ -1311,7 +1311,7 @@ end
 
 local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, opts, shuangpin_base, bw_override)
   local ctx_key = trim_tail_utf8(eff_before or "", 96)
-  local split_e = (#input_raw > 28) and find_last_clause_split(input_raw, #input_raw - 1) or nil
+  local split_e = (#input_raw > 16) and find_last_clause_split(input_raw, #input_raw - 1) or nil
   if split_e then
     local pref_raw = input_raw:sub(1, split_e)
     local tail_raw = input_raw:sub(split_e + 1)
@@ -1322,8 +1322,9 @@ local function decode_with_clause_cache(st, input_raw, eff_before, after, dom, o
         tail_sb = shuangpin_base - split_e
       end
       local tail_before = trim_tail_utf8((eff_before or "") .. frozen.text, 384)
-      local cont_bw = bw_override or ((#frozen.text >= 24) and math.min(tonumber(cfg.beam_width) or 8, 4) or nil)
-      local cont_max_c = (#frozen.text >= 24) and 24 or nil
+      local base_bw = bw_override or (tonumber(cfg.beam_width) or 8)
+      local cont_bw = (#frozen.text >= 6) and math.min(base_bw, 4) or base_bw
+      local cont_max_c = (#frozen.text >= 12) and 24 or nil
       local tail_list, tail_pre = decode_v4_candidates(
         tail_raw, tail_before, after, dom, opts, tail_sb, cont_bw, "main", cont_max_c
       )
@@ -2099,7 +2100,7 @@ function pime.process(input)
         base_merged = st.cache_base_ranked
         seg_preedit = st.cache_preedit
       else
-        if st.cache_base_ranked and st.cache_base_ranked[1] and #st.cache_raw >= 12 and
+        if st.cache_base_ranked and st.cache_base_ranked[1] and #st.cache_raw >= 5 and
            not sp_pending and st.cache_before == eff_before and clause_ends_with_sep(st.cache_raw) then
           clause_cache_put(
             st,
