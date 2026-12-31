@@ -92,9 +92,45 @@ const char* candidate_action_for(uint64_t keycode, bool shifted) {
     }
 }
 
+char alt_symbol_for_key(uint64_t keycode, bool shifted) {
+    if (keycode >= kKeyDigitFirst && keycode <= kKeyDigitLast) {
+        static const char kShiftedDigits[10] = {
+            ')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+        return shifted ? kShiftedDigits[keycode - kKeyDigitFirst]
+                       : static_cast<char>('0' + (keycode - kKeyDigitFirst));
+    }
+    if (keycode >= 96 && keycode <= 105) {
+        return static_cast<char>('0' + (keycode - 96));
+    }
+    switch (keycode) {
+        case kKeySpace: return ' ';
+        case kKeyEnter: return '\n';
+        case kKeyTab: return '\t';
+        case 106: return '*';
+        case kKeyAdd: return '+';
+        case kKeySubtract: return '-';
+        case 110: return '.';
+        case 111: return '/';
+        case 186: return shifted ? ':' : ';';
+        case kKeyOemPlus: return shifted ? '+' : '=';
+        case 188: return shifted ? '<' : ',';
+        case kKeyOemMinus: return shifted ? '_' : '-';
+        case 190: return shifted ? '>' : '.';
+        case 191: return shifted ? '?' : '/';
+        case kKeyBacktick: return shifted ? '~' : '`';
+        case 219: return shifted ? '{' : '[';
+        case 220: return shifted ? '|' : '\\';
+        case 221: return shifted ? '}' : ']';
+        case 222: return shifted ? '"' : '\'';
+        default: return 0;
+    }
+}
+
 pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const char* action, int digit = -1,
-                    int inline_digit = -1) {
+                    int inline_digit = -1,
+                    const char* inline_text = nullptr,
+                    uint32_t inline_text_len = 0) {
     Writer w(out, cap);
     w.map(4);
     w.key("state");
@@ -104,6 +140,7 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
     if (action) ++fields;
     if (digit >= 0) ++fields;
     if (inline_digit >= 0 && inline_digit <= 9) ++fields;
+    if (inline_text && inline_text_len > 0) ++fields;
     w.map(fields);
     if (action) {
         w.key("action");
@@ -117,6 +154,10 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
         char dch[2] = {static_cast<char>('0' + inline_digit), 0};
         w.key("inline_digit");
         w.text(dch, 1);
+    }
+    if (inline_text && inline_text_len > 0) {
+        w.key("inline_text");
+        w.text(inline_text, inline_text_len);
     }
     w.key("handled");
     /* Mapping a key is not consuming it: parse/format decide whether the
@@ -187,18 +228,44 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             return respond(out, cap, out_len,
                            keycode == kKeyLeft ? "prev_syllable" : "next_syllable");
         }
-        /* Alt+0..9: when inline_digits is OFF (default, top-row 1..9 selects
-         * candidates), Alt+0..9 inserts digits inline without committing!
-         * When inline_digits is ON, Alt+1..9 selects candidates instead. */
-        if (modifiers == kModAlt &&
-            keycode >= kKeyDigitFirst && keycode <= kKeyDigitLast) {
-            if (!g_inline_digits) {
-                return respond(out, cap, out_len, nullptr, -1,
-                               static_cast<int>(keycode - kKeyDigitFirst));
+        /* Alt + function keys (Space, Enter, Tab, -/=, `), digits (0..9 &
+         * Numpad 0..9), and ASCII symbols/operators unconditionally place
+         * their literal character inline into an active composition instead
+         * of committing, paging, filtering, or converting to full-width. */
+        if ((modifiers & kModAlt) != 0 &&
+            (modifiers & (kModCtrl | kModMeta)) == 0) {
+            const bool alt_shifted = (modifiers & kModShift) != 0;
+            const char* alt_txt = nullptr;
+            uint32_t alt_txt_len = 0;
+            const bool has_alt_txt =
+                frame.event.text("text", &alt_txt, &alt_txt_len) &&
+                alt_txt_len == 1 &&
+                (alt_txt[0] == ' ' || alt_txt[0] == '\n' ||
+                 alt_txt[0] == '\t' ||
+                 (static_cast<unsigned char>(alt_txt[0]) > 0x20 &&
+                  static_cast<unsigned char>(alt_txt[0]) < 0x7F));
+            if (!alt_shifted &&
+                keycode >= kKeyDigitFirst && keycode <= kKeyDigitLast) {
+                const int d = static_cast<int>(keycode - kKeyDigitFirst);
+                const char dch = static_cast<char>('0' + d);
+                return respond(out, cap, out_len, nullptr, -1, d, &dch, 1);
             }
-            if (g_number_selects && keycode > kKeyDigitFirst) {
-                return respond(out, cap, out_len, "digit",
-                               static_cast<int>(keycode - kKeyDigitFirst));
+            if (keycode >= 96 && keycode <= 105) {
+                const int d = static_cast<int>(keycode - 96);
+                const char dch = static_cast<char>('0' + d);
+                return respond(out, cap, out_len, nullptr, -1, d, &dch, 1);
+            }
+            char sym = alt_symbol_for_key(keycode, alt_shifted);
+            if (has_alt_txt && keycode != kKeySpace && keycode != kKeyEnter &&
+                keycode != kKeyTab) {
+                const char c = alt_txt[0];
+                const bool is_alpha =
+                    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (!is_alpha) sym = c;
+            }
+            if (sym != 0) {
+                const int idig = (sym >= '0' && sym <= '9') ? (sym - '0') : -1;
+                return respond(out, cap, out_len, nullptr, -1, idig, &sym, 1);
             }
         }
         return respond(out, cap, out_len, nullptr);

@@ -1918,6 +1918,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         has_type && text_is(type, type_len, "partial_select");
     const bool is_inline_append =
         has_type && text_is(type, type_len, "inline_append");
+    const bool is_replace_raw =
+        has_type && text_is(type, type_len, "replace_raw");
 
     if (has_type && text_is(type, type_len, "reset"))
         return respond(out, cap, out_len, "", 0, 0, "", 0, nullptr, true, false,
@@ -2003,7 +2005,31 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     };
 
-    if (is_inline_append) {
+    if (is_replace_raw) {
+        const char* rep_txt = nullptr;
+        uint32_t rep_len = 0;
+        if (frame.event_text(&rep_txt, &rep_len) && rep_len > 0) {
+            g_main_buf.assign(rep_txt, rep_len);
+            uint64_t rep_cur = rep_len;
+            if (frame.event.uint("cursor", &rep_cur) && rep_cur <= rep_len) {
+                cursor = static_cast<uint32_t>(rep_cur);
+            } else {
+                cursor = rep_len;
+            }
+            sp_units.clear();
+            if (sp_active) {
+                sp_units.typed.assign(rep_txt, rep_len);
+                sp_units.plen.push(rep_len);
+                sp_units.klen.push(rep_len);
+            }
+            sp_half_py = nullptr;
+            sp_half_py_len = 0;
+            sp_half_raw = nullptr;
+            sp_half_raw_len = 0;
+            handled = true;
+            paging_blocked = true;
+        }
+    } else if (is_inline_append) {
         consume_flushed_sp();
         const char* app_txt = nullptr;
         uint32_t app_len = 0;
@@ -2098,6 +2124,13 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             (g_main_buf[0] == 'v' || g_main_buf[0] == 'V') &&
             (g_main_buf.len == 1 || !ascii_alpha(g_main_buf[1]));
 
+        const char* inline_key_txt = nullptr;
+        uint32_t inline_key_len = 0;
+        const bool has_inline_key_txt =
+            span_text(frame.workspace_value("plugin/pime-keymap-default/inline_text"),
+                      &inline_key_txt, &inline_key_len) &&
+            inline_key_len > 0;
+
         g_sp_url_probe.clear();
         if (sp_active && lp.count() == 0) {
             if (sp_units.typed.len > 0)
@@ -2112,7 +2145,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         const uint32_t url_probe_len =
             (sp_active && g_sp_url_probe.len > 0) ? g_sp_url_probe.len
                                                   : g_main_buf.len;
-        if (url_probe_len > 0 && lp.count() == 0 && !is_v_calc_buf) {
+        if (!has_inline_key_txt && url_probe_len > 0 && lp.count() == 0 &&
+            !is_v_calc_buf) {
             const char* typed_ev = nullptr;
             uint32_t typed_ev_len = 0;
             if (frame.event.text("text", &typed_ev, &typed_ev_len) &&
@@ -2176,7 +2210,23 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         const bool numpad_decimal =
             !is_v_calc_buf && digit_before_cursor && ev_keycode == 110;
 
-        if (literal_minus_equal || numpad_decimal) {
+        if (has_inline_key_txt && (g_main_buf.len > 0 || lp.count() > 0)) {
+            const bool at_end = (cursor == g_main_buf.len);
+            if (insert_bytes_at_cursor(&g_main_buf, &cursor, inline_key_txt,
+                                       inline_key_len)) {
+                if (sp_active) {
+                    if (at_end) {
+                        sp_units.typed.append(inline_key_txt, inline_key_len);
+                        sp_units.plen.push(inline_key_len);
+                        sp_units.klen.push(inline_key_len);
+                    } else {
+                        sp_units.clear();
+                    }
+                }
+            }
+            handled = true;
+            paging_blocked = true;
+        } else if (literal_minus_equal || numpad_decimal) {
             const char ch_ins = numpad_decimal ? '.' : ev_txt[0];
             const bool at_end = (cursor == g_main_buf.len);
             if (insert_bytes_at_cursor(&g_main_buf, &cursor, &ch_ins, 1)) {
@@ -2272,7 +2322,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
             }
         } else if (text_is(action, action_len, "next_syllable") ||
                    text_is(action, action_len, "tab")) {
-            if (g_main_buf.len > 0 || lp.count() > 0) {
+            if (g_main_buf.len > 0 || lp.count() > 0 || sp_half_py_len > 0) {
                 if (cursor < g_main_buf.len) {
                     cursor = next_syllable_offset(g_main_buf.data,
                                                   g_main_buf.len, cursor);

@@ -1,4 +1,4 @@
--- pime-neural-context 2.4.4: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
+-- pime-neural-context 2.4.6: V5 Apex-MoE-50M End-to-End Streaming Neural + PDI1 Lexicon IME Engine
 --
 -- Primary standalone decoder on the streamlined PIME desktop pinyin & shuangpin chains:
 --   - Zero hardcoded session/cache/length limits: dynamic TTL-swept sessions & unbounded clause cache
@@ -188,6 +188,8 @@ local function get_session(sid, now)
     partial_segs = {},
     prev_locked_len = 0,
     prev_locked_raw_len = 0,
+    tab_pin_raw = "",
+    tab_pin_text = "",
     ts = now,
   }
   sessions[sid] = st
@@ -507,6 +509,8 @@ local function clear_cache(st)
   st.cache_ranked = nil
   st.cache_preedit = ""
   st.page_idx = 0
+  st.tab_pin_raw = ""
+  st.tab_pin_text = ""
 end
 
 local function clear_clause_cache(st)
@@ -1217,10 +1221,10 @@ local function decode_v4_candidates(input_raw, before, after, dom, opts, shuangp
   return list, best_preedit
 end
 
-local CLAUSE_SEPS = { "，", "。", "！", "？", "；", "：" }
+local CLAUSE_SEPS = { "，", "。", "！", "？", "；", "：", "\n", "\t", " " }
 
 local function clause_ends_with_sep(s)
-  if type(s) ~= "string" or #s < 3 then return false end
+  if type(s) ~= "string" or #s < 2 then return false end
   for i = 1, #CLAUSE_SEPS do
     local sep = CLAUSE_SEPS[i]
     if #s >= #sep and s:sub(#s - #sep + 1) == sep then
@@ -2073,6 +2077,56 @@ function pime.process(input)
     end
 
     local opts = compute_opt_flags()
+
+    -- Tab auto-completes the currently highlighted candidate's Pinyin into canonical Quanpin;
+    -- when already fully completed, falls back seamlessly to syllable-step navigation.
+    if ev_type == "key" and action == "tab" and st.cache_ranked and #st.cache_ranked > 0 and #st.cache_raw > 0 then
+      local sel_slot = st.page_idx * page_size + 1
+      if type(ev.selected_index) == "number" and ev.selected_index >= 0 then
+        sel_slot = math.floor(ev.selected_index) + 1
+      end
+      if sel_slot > #st.cache_ranked then sel_slot = 1 end
+      local picked = st.cache_ranked[sel_slot]
+      if type(picked) == "table" and type(picked.text) == "string" and #picked.text > 0 then
+        local prev_raw = st.cache_raw
+        local focus_off = 0
+        if type(picked.commit_text) == "string" and #picked.commit_text > #picked.text and type(st.cache_cur) == "string" then
+          local fo = tonumber(st.cache_cur:match("^(%d+):"))
+          if fo and fo > 0 and fo < #prev_raw then
+            focus_off = fo
+          end
+        end
+        local p_cons = tonumber(picked.consumed) or #prev_raw
+        if p_cons <= focus_off or p_cons > #prev_raw then p_cons = #prev_raw end
+        local cp_res = pime.ml.run(session_id, {
+          op = "complete_pinyin",
+          keys = prev_raw,
+          start_off = focus_off,
+          consumed = p_cons,
+          text = picked.text,
+          opt_flags = opts,
+        })
+        if type(cp_res) == "table" and type(cp_res.raw) == "string" and #cp_res.raw > 0 and cp_res.raw ~= prev_raw then
+          if focus_off == 0 and p_cons >= #prev_raw then
+            st.tab_pin_raw = cp_res.raw
+            st.tab_pin_text = picked.text
+          else
+            st.tab_pin_raw = ""
+            st.tab_pin_text = ""
+          end
+          out.handled = true
+          out.commands = {
+            {
+              type = "replace_raw",
+              text = cp_res.raw,
+              cursor = tonumber(cp_res.cursor) or #cp_res.raw,
+            },
+          }
+          return out
+        end
+      end
+    end
+
     local ranked = nil
     local seg_preedit = nil
     local same_sentence_inputs =
@@ -2122,6 +2176,29 @@ function pime.process(input)
         if (shape_mode == "shape" or shape_mode == "u") and base_merged and base_merged[1] and
            (base_merged[1].comment == "拆字" or base_merged[1].comment == "笔画") then
           seg_preedit = input_raw
+        end
+        if st.tab_pin_raw ~= input_raw then
+          st.tab_pin_raw = ""
+          st.tab_pin_text = ""
+        elseif type(st.tab_pin_text) == "string" and #st.tab_pin_text > 0 and type(base_merged) == "table" then
+          local pin_idx = nil
+          for i = 1, #base_merged do
+            if base_merged[i].text == st.tab_pin_text and (tonumber(base_merged[i].consumed) or #input_raw) >= #input_raw then
+              pin_idx = i
+              break
+            end
+          end
+          if pin_idx and pin_idx > 1 then
+            local item = table.remove(base_merged, pin_idx)
+            table.insert(base_merged, 1, item)
+          elseif not pin_idx then
+            table.insert(base_merged, 1, {
+              text = st.tab_pin_text,
+              consumed = #input_raw,
+              score = 10800,
+              comment = "",
+            })
+          end
         end
         st.cache_base_ranked = base_merged
         st.cache_bw = target_bw

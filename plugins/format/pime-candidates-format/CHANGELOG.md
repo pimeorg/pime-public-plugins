@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.9
+
+- 处理 `replace_raw` 回放事件时自动重置候选分页至首页（`page = 0`），确保跨页高亮候选按 `Tab` 补全拼音后首位锚定候选立即可见。
+
 ## 1.7.3
 
 - 候选来源顺序在 `pime-shortcuts` 之后、`pime-english-translate` 之前新增 `pime-neural-context`，支持消费神经上下文与光标 FIM 重排后的候选列表；空数组时照旧透传回退。

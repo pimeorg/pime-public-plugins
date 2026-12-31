@@ -3,22 +3,22 @@ api: 1
 id: shuangpin-sogou
 name: 双拼 · 搜狗
 description: 搜狗双拼（桌面 · V4 神经整句 + 百万词库）
-version: 2.2.6
+version: 2.2.7
 chain: shuangpin-sogou.cbor
 plugins:
-  - { id: pime-keymap-default, version: 1.5.1 }
+  - { id: pime-keymap-default, version: 1.5.2 }
   - { id: pime-punctuation-zh, version: 2.4.1 }
-  - { id: pime-shuangpin-standard, version: 1.2.3 }
-  - { id: pime-pinyin-parse, version: 1.10.2 }
+  - { id: pime-shuangpin-standard, version: 1.2.4 }
+  - { id: pime-pinyin-parse, version: 1.10.3 }
   - { id: pime-shape-parse, version: 1.0.2 }
   - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }
   - { id: pime-shape-translate, version: 1.0.3 }
-  - { id: pime-neural-context, version: 2.4.5 }
+  - { id: pime-neural-context, version: 2.4.6 }
   - { id: pime-hans-hant, version: 1.0.4 }
   - { id: pime-emoji-suggest, version: 1.0.2 }
   - { id: pime-clip-code, version: 1.0.2 }
   - { id: pime-clipboard, version: 2.4.0 }
-  - { id: pime-candidates-format, version: 1.7.8 }
+  - { id: pime-candidates-format, version: 1.7.9 }
   - { id: pime-app-mode, version: 1.0.4 }
   - { id: pime-model-manager, version: 1.0.2 }

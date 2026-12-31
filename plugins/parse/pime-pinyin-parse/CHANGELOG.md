@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.3
+
+- 新增 `replace_raw` 原生缓冲与光标替换回放（供 `Tab` 自动补全当前选中候选拼音），并接入 `plugin/pime-keymap-default/inline_text` 支持组词时 `Alt+空格/回车/数字/功能符号` 直接内联进入候选栏且不误入网址模式。
+
 ## 1.8.2
 
 - 随共享 SDK (`pimeplug`) 底层性能优化重编译：非递归 CBOR 跳过与单遍游标、内联字节比较、O(1) 音节哈希表与零额外拷贝分页缓存。

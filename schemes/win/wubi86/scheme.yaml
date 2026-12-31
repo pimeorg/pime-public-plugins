@@ -3,13 +3,13 @@ api: 1
 id: wubi86
 name: 五笔 86
 description: 五笔 86（桌面）
-version: 1.0.7
+version: 1.0.8
 chain: wubi86.cbor
 plugins:
-  - { id: pime-keymap-default, version: 1.5.1 }
+  - { id: pime-keymap-default, version: 1.5.2 }
   - { id: pime-punctuation-zh, version: 2.4.1 }
   - { id: pime-wubi-parse, version: 1.1.4 }
   - { id: pime-wubi-translate, version: 1.1.2 }
   - { id: pime-rank-default, version: 1.0.3 }
   - { id: pime-clipboard, version: 2.4.0 }
-  - { id: pime-candidates-format, version: 1.7.8 }
+  - { id: pime-candidates-format, version: 1.7.9 }

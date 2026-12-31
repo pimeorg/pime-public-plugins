@@ -329,6 +329,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     const bool is_candidate = same(type, type_len, "candidate");
     const bool is_partial_select = same(type, type_len, "partial_select");
     const bool is_inline_append = same(type, type_len, "inline_append");
+    const bool is_replace_raw = same(type, type_len, "replace_raw");
 
     /* `reset` cancels the composition: drop the paging state and close the
      * candidate bar. */
@@ -465,7 +466,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         same(action, action_len, "next_syllable") ||
         same(action, action_len, "tab");
     if ((is_key && !paging && !is_cursor_nav) || is_text ||
-        is_partial_select || is_inline_append) {
+        is_partial_select || is_inline_append || is_replace_raw) {
         reply.page = 0;
     }
     bool is_precommit = false;

@@ -404,6 +404,21 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     if (frame.is_event("partial_select"))
         return respond(out, cap, out_len, half, false, nullptr, 0);
 
+    /* Tab Pinyin completion replaces the active raw buffer wholesale; clear
+     * any pending half-syllable so subsequent typing appends cleanly. */
+    if (frame.is_event("replace_raw")) {
+        const char* rep_txt = nullptr;
+        uint32_t rep_len = 0;
+        frame.event_text(&rep_txt, &rep_len);
+        g_keys_buf.clear();
+        keys_len = 0;
+        if (rep_txt && rep_len > 0) {
+            push_keys(&g_keys_buf, &keys_len, rep_txt, rep_len);
+        }
+        return respond(out, cap, out_len, 0, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
+    }
+
     if (frame.is_event("inline_append")) {
         const char* app_txt = nullptr;
         uint32_t app_len = 0;
@@ -507,12 +522,36 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                        g_keys_buf.data, keys_len);
     }
 
+    const char* inline_text = nullptr;
+    uint32_t inline_text_len = 0;
+    const bool has_inline_text =
+        span_text(frame.workspace_value("plugin/pime-keymap-default/inline_text"),
+                  &inline_text, &inline_text_len) &&
+        inline_text_len > 0;
+
     const char* inline_digit = nullptr;
     uint32_t inline_digit_len = 0;
     const bool has_inline_digit =
         span_text(frame.workspace_value("plugin/pime-keymap-default/inline_digit"),
                   &inline_digit, &inline_digit_len) &&
         inline_digit_len == 1;
+    if (has_inline_text) {
+        if (has_half) {
+            char py[4] = {};
+            const uint32_t py_len = half_pinyin_for(half, py);
+            char one[2] = {half, 0};
+            push_keys(&g_keys_buf, &keys_len, one, 1);
+            push_keys(&g_keys_buf, &keys_len, inline_text, inline_text_len);
+            return respond(out, cap, out_len, 0, false, nullptr, 0,
+                           g_keys_buf.data, keys_len, nullptr, 0, py, py_len,
+                           one, 1);
+        }
+        if (keys_len > 0) {
+            push_keys(&g_keys_buf, &keys_len, inline_text, inline_text_len);
+        }
+        return respond(out, cap, out_len, 0, false, nullptr, 0,
+                       g_keys_buf.data, keys_len);
+    }
     if (has_inline_digit && (!text || text_len == 0)) {
         text = inline_digit;
         text_len = 1;

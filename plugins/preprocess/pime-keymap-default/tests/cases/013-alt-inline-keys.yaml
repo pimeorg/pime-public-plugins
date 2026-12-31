@@ -1,0 +1,25 @@
+name: alt-function-and-digit-inline-keys
+settings:
+  inline_digits: true
+steps:
+  - event: { type: key, keycode: 32, modifiers: 4, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: " " }
+  - event: { type: key, keycode: 13, modifiers: 4, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "\n" }
+  - event: { type: key, keycode: 51, modifiers: 4, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_digit, v: "3" }
+        - { k: inline_text, v: "3" }
+  - event: { type: key, keycode: 189, modifiers: 4, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "-" }

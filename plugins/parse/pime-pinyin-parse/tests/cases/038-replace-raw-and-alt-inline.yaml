@@ -1,0 +1,17 @@
+name: replace-raw-and-alt-inline-text
+steps:
+  - event: { type: replace_raw, text: yinhang, cursor: 7 }
+    state: { buf: yh, cur: 2 }
+    expect:
+      handled: true
+      state: { buf: yinhang, cur: 7 }
+      commands:
+        - { type: set_composition, text: yinhang, cursor: 7 }
+  - event: { type: key, keycode: 32, modifiers: 4, action: 0 }
+    workspace:
+      plugin/pime-keymap-default/inline_text: " "
+    expect:
+      handled: true
+      state: { buf: "yinhang ", cur: 8 }
+      commands:
+        - { type: set_composition, text: "yinhang ", cursor: 8 }
