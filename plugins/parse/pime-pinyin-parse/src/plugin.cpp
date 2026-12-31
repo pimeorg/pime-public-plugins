@@ -1164,7 +1164,9 @@ pime_status respond_url(uint8_t* out, uint32_t cap, uint32_t* out_len,
 }
 
 pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
-                        uint32_t* out_len, DynBuf<char>* url) {
+                        uint32_t* out_len, DynBuf<char>* url, bool sp_active,
+                        bool* exit_to_pinyin) {
+    if (exit_to_pinyin) *exit_to_pinyin = false;
     const char* type = nullptr;
     uint32_t type_len = 0;
     const bool has_type = frame.event.text("type", &type, &type_len);
@@ -1198,6 +1200,19 @@ pime_status process_url(const Frame& frame, uint8_t* out, uint32_t cap,
     }
     if (text_is(action, action_len, "backspace")) {
         pop_utf8(url);
+        if (!sp_active && url->len > 0 && exit_to_pinyin) {
+            bool still_url = false;
+            for (uint32_t i = 0; i < url->len; ++i) {
+                if (url->data[i] == '.' || url->data[i] == ':') {
+                    still_url = true;
+                    break;
+                }
+            }
+            if (!still_url) {
+                *exit_to_pinyin = true;
+                return PIME_OK;
+            }
+        }
         return respond_url(out, cap, out_len, url->data, url->len, url->len > 0,
                            true, false, true, false);
     }
@@ -1534,7 +1549,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
                     const SpUnits* sp_units = nullptr,
                     const char* sp_half_raw = nullptr,
                     uint32_t sp_half_raw_len = 0,
-                    bool paging_blocked = false) {
+                    bool paging_blocked = false,
+                    bool clear_strip = false) {
     const char* safe_buf = buffer ? buffer : "";
     const char* safe_orig = original ? original : "";
     const bool has_sp_pending =
@@ -1827,7 +1843,8 @@ pime_status respond(uint8_t* out, uint32_t cap, uint32_t* out_len,
 
         const uint32_t total_segs =
             (lock_bytes > 0 ? 1u : 0u) + (eff_len > 0 ? segment_count : 0u);
-        w.array(1);
+        w.array(1u + (clear_strip ? 1u : 0u));
+        if (clear_strip) cmd_strip(w, "", 0);
         w.map(4);
         w.key("type");
         w.text("set_composition");
@@ -1895,9 +1912,18 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     Frame frame;
     if (!frame.parse(in, in_len)) return PIME_CORRUPT;
 
+    bool sp_active = false;
+    span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/active"),
+              &sp_active);
+
     bool url_active = false;
-    if (load_url(frame, &g_url_buf, &url_active))
-        return process_url(frame, out, cap, out_len, &g_url_buf);
+    bool exit_url_to_pinyin = false;
+    if (load_url(frame, &g_url_buf, &url_active)) {
+        const pime_status us = process_url(
+            frame, out, cap, out_len, &g_url_buf, sp_active,
+            &exit_url_to_pinyin);
+        if (!exit_url_to_pinyin) return us;
+    }
 
     uint32_t len = load_buffer(frame, &g_main_buf);
     uint32_t cursor = load_cursor(frame, len);
@@ -1906,6 +1932,14 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     SpUnits& sp_units = g_sp_units;
     load_sp_units(frame, &sp_units);
     bool handled = false;
+    if (exit_url_to_pinyin) {
+        g_main_buf.assign(g_url_buf.data, g_url_buf.len);
+        len = g_main_buf.len;
+        cursor = len;
+        lp.clear();
+        sp_units.clear();
+        handled = true;
+    }
 
     const char* type = nullptr;
     uint32_t type_len = 0;
@@ -1930,9 +1964,6 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     span_text(frame.workspace_value("plugin/pime-keymap-default/action"),
               &action, &action_len);
 
-    bool sp_active = false;
-    span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/active"),
-              &sp_active);
     bool shuangpin_consumed = false;
     span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/consumed"),
               &shuangpin_consumed);
@@ -2005,7 +2036,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         }
     };
 
-    if (is_replace_raw) {
+    if (exit_url_to_pinyin) {
+        /* Already restored g_main_buf from URL strip above. */
+    } else if (is_replace_raw) {
         const char* rep_txt = nullptr;
         uint32_t rep_len = 0;
         if (frame.event_text(&rep_txt, &rep_len) && rep_len > 0) {
@@ -2427,8 +2460,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
 
     MapView state_view = MapView::of(frame.root.get("state"));
     const bool has_state_buf = state_view.valid && state_view.get("buf").valid();
-    if (!has_state_buf && (is_text || is_key) && !commit_phase &&
-        !shuangpin_consumed && !sp_active) {
+    if (!exit_url_to_pinyin && !has_state_buf && (is_text || is_key) &&
+        !commit_phase && !shuangpin_consumed && !sp_active) {
         const char* incoming = nullptr;
         uint32_t incoming_len = 0;
         if (frame.event_text(&incoming, &incoming_len) && incoming_len > 0) {
@@ -2475,7 +2508,8 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
     return respond(out, cap, out_len, cur_buf, len, cursor, cur_buf, len,
                    correction.valid ? &correction : nullptr, handled,
                    commit_phase, &lp, sp_half_py, sp_half_py_len, sp_active,
-                   &sp_units, sp_half_raw, sp_half_raw_len, paging_blocked);
+                   &sp_units, sp_half_raw, sp_half_raw_len, paging_blocked,
+                   exit_url_to_pinyin);
 }
 
 PIME_EXPORT pime_status pime_on_event(const uint8_t* in, uint32_t in_len,

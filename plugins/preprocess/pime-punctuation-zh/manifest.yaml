@@ -1,6 +1,6 @@
-description: 中文标点：按光标上下文决定全角/半角，支持组词内联混输，引号样式可配置
+description: 中文标点：中文模式默认中文符号（小数/网址/路径内部保持半角），支持 Alt / Alt+Shift 直出英文半角符号与组词内联混输
 id: pime-punctuation-zh
-version: 2.4.1
+version: 2.5.0
 abi: { major: 1, minor: 0 }
 min_core: "1.0.0"
 state_schema: 1
@@ -25,7 +25,7 @@ limits:
   max_frame_bytes: 65536
 budget: { sync_us: 30, async_ms: 20 }
 settings:
-  - { key: mode, type: enum, values: [smart, full, half], default: smart, label: 标点风格, description: 智能按光标上下文选择中文或英文半角标点, scope: general, order: 20, value_labels: [智能, 全角, 半角] }
+  - { key: mode, type: enum, values: [smart, full, half], default: smart, label: 标点风格, description: 中文模式默认输出中文符号（小数、网址与路径内部自动保持半角，Alt / Alt+Shift 直出英文符号）, scope: general, order: 20, value_labels: [智能, 全角, 半角] }
   - { key: inline_composing, type: bool, default: false, label: 标点混入预编辑, description: 组词时输入标点不直接上屏，而是智能全半角后混入当前整句预编辑一并消歧, scope: general, order: 21 }
   - { key: quotes, type: enum, values: [chinese, straight], default: chinese, label: 引号样式, description: 中文引号自动交替成对，或直接使用直引号, scope: general, order: 22, value_labels: [中文引号, 直引号] }
   - { key: braces, type: enum, values: [ascii, corner, fullwidth], default: ascii, label: 花括号样式, description: "花括号使用半角 { }、直角引号或全角括号", scope: general, order: 24, value_labels: [半角花括号, 直角引号, 全角括号] }

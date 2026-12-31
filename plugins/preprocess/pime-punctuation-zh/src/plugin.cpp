@@ -68,14 +68,67 @@ bool text_iequal(const char* text, uint32_t len, const char* expected) {
     return j == exp_len;
 }
 
-bool is_v_calc_composition(const char* comp, uint32_t comp_len) {
-    if (!comp || comp_len == 0) return false;
+bool is_v_calc_composition(const char* comp, uint32_t comp_len,
+                           bool sp_active) {
+    if (sp_active || !comp || comp_len == 0) return false;
     if (comp[0] != 'v' && comp[0] != 'V') return false;
     for (uint32_t i = 1; i < comp_len; ++i) {
         if (comp[i] == ' ' || comp[i] == '\'') continue;
         return !ascii_alpha(comp[i]);
     }
     return true; /* bare "v" or "V" allows starting v-expression (e.g. "v-5", "v.5", "v(2)") */
+}
+
+char alt_english_symbol(const Frame& frame, uint64_t modifiers) {
+    const bool shifted = (modifiers & 1ull) != 0;
+    const char* km_inline = nullptr;
+    uint32_t km_len = 0;
+    if (span_text(frame.workspace_value("plugin/pime-keymap-default/inline_text"),
+                  &km_inline, &km_len) &&
+        km_len == 1) {
+        const char c = km_inline[0];
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9');
+        if (!alnum && static_cast<uint8_t>(c) > 0x20 &&
+            static_cast<uint8_t>(c) < 0x7F) {
+            return c;
+        }
+        return 0;
+    }
+    uint64_t keycode = 0;
+    if (frame.event.uint("keycode", &keycode)) {
+        if (shifted && keycode >= 48 && keycode <= 57) {
+            static const char kShiftedDigits[10] = {
+                ')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+            return kShiftedDigits[keycode - 48];
+        }
+        switch (keycode) {
+            case 186: return shifted ? ':' : ';';
+            case 187: return shifted ? '+' : '=';
+            case 188: return shifted ? '<' : ',';
+            case 189: return shifted ? '_' : '-';
+            case 190: return shifted ? '>' : '.';
+            case 191: return shifted ? '?' : '/';
+            case 192: return shifted ? '~' : '`';
+            case 219: return shifted ? '{' : '[';
+            case 220: return shifted ? '|' : '\\';
+            case 221: return shifted ? '}' : ']';
+            case 222: return shifted ? '"' : '\'';
+            default: break;
+        }
+    }
+    const char* raw = nullptr;
+    uint32_t raw_len = 0;
+    if (frame.event.text("text", &raw, &raw_len) && raw_len == 1) {
+        const char c = raw[0];
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9');
+        if (!alnum && static_cast<uint8_t>(c) > 0x20 &&
+            static_cast<uint8_t>(c) < 0x7F) {
+            return c;
+        }
+    }
+    return 0;
 }
 
 bool blocked_action(const char* action, uint32_t len) {
@@ -125,9 +178,8 @@ int scan_quote_balance(const char* s, uint32_t len, bool single_q) {
 
 /* Build context-aware virtual `before` when typing punctuation inline during
  * Pinyin/Shuangpin composition: uncommitted Chinese Pinyin maps to a synthetic
- * CJK anchor ("中") while preserving trailing numbers, operators, versions,
- * or capitalized English/alphanumeric tokens ("中3" -> "3.14" half-width,
- * "中iPhone16" -> "iPhone16，" full-width, "GitHub" -> "GitHub." half-width). */
+ * CJK anchor ("中") while preserving trailing numeric/version/URL suffixes
+ * ("中3" -> "3.14" half-width, "v1.2" -> "v1.2.3" half-width). */
 uint32_t build_inline_virtual_before(const char* doc_before, uint32_t doc_len,
                                      const char* comp, uint32_t comp_len,
                                      char* out, uint32_t cap) {
@@ -143,27 +195,16 @@ uint32_t build_inline_virtual_before(const char* doc_before, uint32_t doc_len,
 
     if (!comp || comp_len == 0) return n;
 
-    /* Pure uppercase-leading ASCII identifier with no preceding CJK in comp
-     * (e.g. "GitHub", "C+", "VSCode") keeps raw ASCII context. */
-    bool has_comp_cjk = false;
-    bool has_lower_lead = false;
-    for (uint32_t i = 0; i < comp_len; ++i) {
-        const uint8_t b = static_cast<uint8_t>(comp[i]);
-        if (b >= 0x80) { has_comp_cjk = true; break; }
-        if (b >= 'a' && b <= 'z') {
-            if (i == 0) has_lower_lead = true;
-        }
-    }
     const bool is_ver_token =
         (comp[0] == 'v' || comp[0] == 'V') && comp_len >= 2 &&
         comp[1] >= '0' && comp[1] <= '9';
-    if ((!has_comp_cjk && !has_lower_lead) || is_ver_token) {
+    if (is_ver_token) {
         for (uint32_t i = 0; i < comp_len && n < cap; ++i)
             if (comp[i] != '\'') out[n++] = comp[i];
         return n;
     }
 
-    /* Extract trailing numeric / operator / brand suffix after Chinese pinyin */
+    /* Extract trailing numeric / operator suffix after uncommitted Pinyin */
     uint32_t tail = comp_len;
     while (tail > 0) {
         const char c = comp[tail - 1];
@@ -174,34 +215,15 @@ uint32_t build_inline_virtual_before(const char* doc_before, uint32_t doc_len,
         if (!num_or_op) break;
         --tail;
     }
-    /* Also include an immediately preceding uppercase/brand token (e.g. "5G",
-     * "Win11", "iPhone16", "PPT") if one touches the caret or trailing digits. */
-    uint32_t brand = tail;
-    bool saw_upper = false;
-    while (brand > 0 && ascii_alpha(comp[brand - 1])) {
-        --brand;
-        if (comp[brand] >= 'A' && comp[brand] <= 'Z') saw_upper = true;
-    }
-    uint32_t keep_from = tail;
-    if (saw_upper && brand > 0) {
-        /* Locate the first uppercase letter (or 'i' before "iPhone"/"iPad"/"iOS") */
-        uint32_t u0 = brand;
-        while (u0 < tail && !(comp[u0] >= 'A' && comp[u0] <= 'Z')) ++u0;
-        if (u0 > brand && comp[u0 - 1] == 'i' &&
-            (comp[u0] == 'P' || comp[u0] == 'O' || comp[u0] == 'M' || comp[u0] == 'C')) {
-            --u0;
-        }
-        keep_from = u0;
-    }
 
     /* Emit synthetic CJK anchor "\xE4\xB8\xAD" ("中") representing the preceding
-     * uncommitted Chinese Pinyin syllables, followed by any kept suffix. */
+     * uncommitted Chinese Pinyin syllables, followed by any kept numeric suffix. */
     if (n + 3 <= cap) {
         out[n++] = '\xE4';
         out[n++] = '\xB8';
         out[n++] = '\xAD';
     }
-    for (uint32_t i = keep_from; i < comp_len && n < cap; ++i) {
+    for (uint32_t i = tail; i < comp_len && n < cap; ++i) {
         if (comp[i] != '\'') out[n++] = comp[i];
     }
     return n;
@@ -321,6 +343,9 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
         const bool hsq = st.valid && st.boolean("squote_open", &sqo);
         return respond(out, cap, out_len, qo, hq, sqo, hsq, nullptr, 0, false);
     }
+    bool sp_active = false;
+    span_bool(frame.workspace_value("plugin/pime-shuangpin-standard/active"),
+              &sp_active);
     const char* sp_keys = nullptr;
     uint32_t sp_keys_len = 0;
     span_text(frame.workspace_value("plugin/pime-shuangpin-standard/keys"),
@@ -361,7 +386,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                  (sp_keys_len > 0 && is_scheme(sp_keys, sp_keys_len)));
             const bool excluded = c == '\'' || url_dot || url_colon;
             bool v_operator = false;
-            if (is_v_calc_composition(comp, comp_len)) {
+            if (is_v_calc_composition(comp, comp_len, sp_active)) {
                 switch (c) {
                     case '+': case '-': case '*': case '/': case '%':
                     case '^': case '(': case ')': case '.': case '=':
@@ -422,7 +447,25 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                        has_squote, nullptr, 0, false);
 
     uint64_t modifiers = 0;
-    if (frame.event.uint("modifiers", &modifiers) && (modifiers & ~1ull) != 0)
+    frame.event.uint("modifiers", &modifiers);
+    /* Alt (modifiers == 4) and Alt+Shift (modifiers == 5) explicitly produce
+     * English half-width symbols in Chinese mode: direct commit when idle, or
+     * inline into the candidate bar when composing. */
+    if ((modifiers & 4ull) != 0 && (modifiers & (2ull | 8ull)) == 0) {
+        const char alt_sym = alt_english_symbol(frame, modifiers);
+        if (alt_sym != 0) {
+            if (composing_body) {
+                return respond(out, cap, out_len, quote_open, has_quote,
+                               squote_open, has_squote, nullptr, 0, false,
+                               false, &alt_sym, 1, &alt_sym, 1);
+            }
+            return respond(out, cap, out_len, quote_open, has_quote,
+                           squote_open, has_squote, &alt_sym, 1, true);
+        }
+        return respond(out, cap, out_len, quote_open, has_quote, squote_open,
+                       has_squote, nullptr, 0, false);
+    }
+    if ((modifiers & ~1ull) != 0)
         return respond(out, cap, out_len, quote_open, has_quote, squote_open,
                        has_squote, nullptr, 0, false);
 
@@ -464,7 +507,7 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
              (sp_keys_len > 0 && is_scheme(sp_keys, sp_keys_len))))
             return respond(out, cap, out_len, quote_open, has_quote,
                            squote_open, has_squote, nullptr, 0, false);
-        if (is_v_calc_composition(composition, composition_len)) {
+        if (is_v_calc_composition(composition, composition_len, sp_active)) {
             switch (input) {
                 case '+': case '-': case '*': case '/': case '%': case '^':
                 case '(': case ')': case '.': case '=':

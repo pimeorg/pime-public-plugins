@@ -1,6 +1,12 @@
 /*
  * Smart punctuation heuristics, ported from the Windows TSF host. Input is
  * UTF-8 and everything here is freestanding: no allocation, no libc.
+ *
+ * In Chinese input mode, prose punctuation defaults to Chinese full-width
+ * regardless of whether preceding/following prose contains English letters
+ * (including after backspacing letters). Half-width is kept only inside
+ * genuine technical tokens (decimals/times after digits, URLs/domains, file
+ * paths, email/version internal dots).
  */
 #include "smart.hpp"
 
@@ -46,24 +52,6 @@ uint32_t prev_codepoint(const char* s, uint32_t pos, uint32_t* cp) {
     if (!consumed) return pos;
     *cp = value;
     return i;
-}
-
-/* 1 CJK, -1 non-CJK letter, 0 for symbols/digits/spaces both scripts use. */
-int char_script(uint32_t c) {
-    if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
-        (c >= 0xD840 && c <= 0xD8BF) || (c >= 0xF900 && c <= 0xFAFF) ||
-        (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF)) {
-        return 1;
-    }
-    if (c <= 0x20 || c == 0x7F || (c >= '0' && c <= '9') ||
-        (c >= '!' && c <= '/') || (c >= ':' && c <= '@') ||
-        (c >= '[' && c <= '`') || (c >= '{' && c <= '~') ||
-        (c >= 0x00A0 && c <= 0x00BF) || (c >= 0x2000 && c <= 0x2BFF) ||
-        (c >= 0xD800 && c <= 0xD83F) || (c >= 0xD8C0 && c <= 0xDFFF) ||
-        (c >= 0xFE10 && c <= 0xFE1F)) {
-        return 0;
-    }
-    return -1;
 }
 
 /* Marks that close a sentence or bracket, so after an embedded URL they are
@@ -161,31 +149,12 @@ bool is_url_token(const char* token, uint32_t len, uint8_t prev) {
 
 namespace punct {
 
-bool prefers_full_width(const char* before, uint32_t before_len,
-                        const char* after, uint32_t after_len) {
-    int vote = 0;
-    uint32_t pos = before_len;
-    while (pos > 0) {
-        uint32_t cp = 0;
-        const uint32_t next = prev_codepoint(before, pos, &cp);
-        if (next == pos) break;
-        pos = next;
-        vote = char_script(cp);
-        if (vote != 0) break;
-    }
-    if (vote == 0) {
-        uint32_t i = 0;
-        while (i < after_len) {
-            uint32_t consumed = 0;
-            const uint32_t cp =
-                pimeplug::utf8_decode(after + i, after_len - i, &consumed);
-            if (!consumed) break;
-            i += consumed;
-            vote = char_script(cp);
-            if (vote != 0) break;
-        }
-    }
-    return vote >= 0;
+bool prefers_full_width(const char* /*before*/, uint32_t /*before_len*/,
+                        const char* /*after*/, uint32_t /*after_len*/) {
+    /* In Chinese input mode, symbols default to Chinese punctuation even when
+     * ASCII letters sit next to the caret or remain after deleting letters;
+     * explicit English half-width symbols are typed via Alt / Alt+Shift. */
+    return true;
 }
 
 Mark decide(char mark, const char* before, uint32_t before_len,
@@ -249,12 +218,7 @@ Mark decide(char mark, const char* before, uint32_t before_len,
          * address, whatever it is. A token that only starts after the caret
          * is the URL the mark precedes, not the address itself. */
         if (left < before_len && right > 0) return kHalf;
-        if (is_sentence_mark(mark)) {
-            return prefers_full_width(before, left, after + right,
-                                      after_len - right)
-                       ? kFull
-                       : kHalf;
-        }
+        if (is_sentence_mark(mark)) return kFull;
         return kHalf;
     }
 
@@ -276,7 +240,7 @@ Mark decide(char mark, const char* before, uint32_t before_len,
     }
 
     bool digit = false, letter = false, colon = false, slash = false;
-    bool at = false, hash = false, op = false;
+    bool at = false, hash = false;
     int dots = 0, dashes = 0;
     for (uint32_t i = 0; i < token_len; ++i) {
         const char c = token[i];
@@ -296,33 +260,23 @@ Mark decide(char mark, const char* before, uint32_t before_len,
             at = true;
         } else if (c == '#') {
             hash = true;
-        } else if (c == '=' || c == '<' || c == '>' || c == '!' || c == '&' ||
-                   c == '|' || c == '^' || c == '~' || c == '+' || c == '*' ||
-                   c == '$' || c == '_' || c == '(' || c == ')' || c == '[' ||
-                   c == ']' || c == '{' || c == '}') {
-            op = true;
         }
     }
     if (!digit && !letter && !at && !hash) return kContext;
-    if (at || hash || slash) return kHalf;
-    if (colon && digit) return kHalf;                        /* 12:30 */
-    if ((dots >= 2 || dashes >= 2) && !letter) return kHalf; /* IP / date */
-    if (dashes >= 1 && digit && !letter && token_len >= 6) return kHalf;
-    if ((token[0] == 'v' || token[0] == 'V') && digit && dots >= 1)
+    if ((at || slash) && (mark == '.' || mark == '/' || mark == ':' ||
+                          mark == '?' || mark == '&' || mark == '=')) {
+        return kHalf;
+    }
+    if (colon && digit && mark == ':') return kHalf; /* 12:30:00 */
+    if ((dots >= 2 || dashes >= 2) && !letter &&
+        (mark == '.' || mark == '-' || mark == ':')) {
+        return kHalf; /* IP / date internal separator */
+    }
+    if (dashes >= 1 && digit && !letter && token_len >= 6 && mark == '-')
+        return kHalf;
+    if ((token[0] == 'v' || token[0] == 'V') && digit && dots >= 1 &&
+        mark == '.') {
         return kHalf; /* v1.2.3 */
-    if (op) return kHalf; /* x=1, a_b, C++ */
-    /* An inline English/alphanumeric word directly touching preceding Chinese
-     * text ("我用iPhone", "我买了iPhone16", "支持5G", "打开PPT") is part of
-     * Chinese prose, so sentence punctuation after it follows Chinese context
-     * (note: trailing digit + '.'/':'/'-'/'/' like "v1." or "3." was already
-     * returned as kHalf above!). */
-    if (letter && left > 0 && right == 0 &&
-        static_cast<uint8_t>(before[left - 1]) >= 0x80 &&
-        (is_sentence_mark(mark) || mark == ':')) {
-        return prefers_full_width(before, left, after + right,
-                                  after_len - right)
-                   ? kFull
-                   : kContext;
     }
     return kContext;
 }

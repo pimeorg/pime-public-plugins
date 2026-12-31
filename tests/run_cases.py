@@ -71,6 +71,9 @@ def frame_for(case: dict, settings: dict) -> dict:
     # previous step's state over, like the host does between calls.
     if case.get("state"):
         frame["state"] = case["state"]
+    for root_key in ("composition", "composition_cursor", "strip"):
+        if root_key in case:
+            frame[root_key] = case[root_key]
     return frame
 
 

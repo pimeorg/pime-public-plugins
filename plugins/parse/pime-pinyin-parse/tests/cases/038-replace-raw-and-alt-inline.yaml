@@ -1,4 +1,4 @@
-name: replace-raw-and-alt-inline-text
+name: replace-raw-alt-inline-and-url-backspace-exit
 steps:
   - event: { type: replace_raw, text: yinhang, cursor: 7 }
     state: { buf: yh, cur: 2 }
@@ -15,3 +15,13 @@ steps:
       state: { buf: "yinhang ", cur: 8 }
       commands:
         - { type: set_composition, text: "yinhang ", cursor: 8 }
+  - event: { type: key, keycode: 8, action: 0 }
+    state: { buf: "", cur: 0, uact: true, url: "www." }
+    workspace:
+      plugin/pime-keymap-default/action: backspace
+    expect:
+      handled: true
+      state: { buf: "www", cur: 3 }
+      commands:
+        - { type: strip, text: "" }
+        - { type: set_composition, text: "www", cursor: 3 }

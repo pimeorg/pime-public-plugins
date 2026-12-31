@@ -1,6 +1,8 @@
-name: smart-ascii-quote-passthrough
+name: smart-chinese-default-quote-after-ascii
 context: { surrounding_before: "hello" }
 event: { type: text, text: "\"" }
 expect:
-  handled: false
-  commands: []
+  handled: true
+  commands:
+    - { type: commit, text: "“" }
+  state: { quote_open: true }

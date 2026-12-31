@@ -1,6 +1,7 @@
-name: smart-url-sentence-english-half
+name: smart-url-sentence-chinese-default-after-ascii
 context: { surrounding_before: "See https://example.com" }
 event: { type: text, text: "," }
 expect:
-  handled: false
-  commands: []
+  handled: true
+  commands:
+    - { type: commit, text: "，" }

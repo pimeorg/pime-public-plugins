@@ -12,7 +12,7 @@
 | `learn` | `pime-candidates-format` | `pime-learn-user-dict` | wasm | 1.2.2 | 用户学习：追加日志、衰减、近期选择、退格撤销、连续造词、上下文二元组 |
 | `parse` | `pime-keymap-default` | `pime-cangjie-parse` | wasm | 1.0.4 | 仓颉：累积字母码并写入 workspace |
 | `parse` | `pime-keymap-default` | `pime-english-parse` | wasm | 1.0.4 | 英文：累积字母与撇号，保留原码大小写 |
-| `parse` | `pime-keymap-default` | `pime-pinyin-parse` | wasm | 1.10.3 | 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑音节跳光标、内联数字标点与网址模式 |
+| `parse` | `pime-keymap-default` | `pime-pinyin-parse` | wasm | 1.10.4 | 全拼解析：音节切分、按音节预算的多处纠错、触点邻键纠正、预编辑音节跳光标、内联数字标点与网址模式 |
 | `parse` | `pime-pinyin-parse` | `pime-shape-parse` | wasm | 1.0.2 | 解析：识别 u 拆字前缀与反引号字形筛选前缀 |
 | `parse` | `pime-keymap-default` | `pime-t9-parse` | wasm | 1.0.4 | 九键/14 键：累积键码（1 为音节分隔）并写入 workspace |
 | `parse` | `pime-keymap-default` | `pime-wubi-parse` | wasm | 1.1.4 | 五笔：累积字母码并写入 workspace 供词表翻译 |
@@ -20,8 +20,8 @@
 | `predict` | `pime-clip-code` | `pime-clipboard` | lua | 2.4.0 | 预测：智能剪贴板与百宝箱（Fluent 2 多态卡片流/高清横幅图片/代码凹槽/离线OCR/连续粘贴队列/百宝箱），支持拼音首字母检索 |
 | `predict` | `pime-shape-translate` | `pime-emoji-suggest` | wasm | 1.0.2 | 预测：按上下文末词联想表情 |
 | `predict` | `pime-learn-user-dict` | `pime-predict-context` | wasm | 1.3.2 | 预测：用户二元组、接续表、三字搭配、字符搭配、末字续字五档联想 |
-| `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.5.2 | 默认键位：把控制键映射为链内动作，文本键放行 |
-| `preprocess` | `pime-keymap-default` | `pime-punctuation-zh` | wasm | 2.4.1 | 中文标点：按光标上下文决定全角/半角，支持组词内联混输，引号样式可配置 |
+| `preprocess` | 链头 | `pime-keymap-default` | wasm | 1.5.3 | 默认键位：把控制键映射为链内动作，文本键放行 |
+| `preprocess` | `pime-keymap-default` | `pime-punctuation-zh` | wasm | 2.5.0 | 中文标点：中文模式默认中文符号（小数/网址/路径内部保持半角），支持 Alt / Alt+Shift 直出英文半角符号与组词内联混输 |
 | `preprocess` | `pime-keymap-default` | `pime-shuangpin-standard` | wasm | 1.2.4 | 双拼四方案（小鹤/自然码/微软/搜狗）：两键合成音节 |
 | `rank` | `pime-special-candidates` | `pime-neural-context` | lua | 2.4.6 | V5 Apex-MoE-50M 端到端神经整句混拼/中英混输流式解码 + 1M PQ16 Engram + 3-Head MTP + PDI1 百万词库融合、分层逐词选择、全串纠错、模糊音、光标 FIM 与千人千面动态用户词库 |
 | `rank` | `pime-pinyin-translate` | `pime-pinyin-rank` | wasm | 1.6.2 | 拼音候选重排：短词加权后按分数降序 |

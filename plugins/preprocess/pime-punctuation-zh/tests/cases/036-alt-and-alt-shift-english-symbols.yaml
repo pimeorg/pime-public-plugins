@@ -1,0 +1,66 @@
+name: alt-and-alt-shift-english-symbols
+settings: { inline_composing: true }
+steps:
+  - event: { type: text, text: "\"" }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "“" }
+      state: { quote_open: true }
+  - event: { type: key, keycode: 188, modifiers: 4 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "," }
+      state: { quote_open: true }
+  - event: { type: key, keycode: 49, modifiers: 5 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "!" }
+      state: { quote_open: true }
+  - event: { type: key, keycode: 191, modifiers: 5 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "?" }
+      state: { quote_open: true }
+  - event: { type: key, keycode: 188, modifiers: 5 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "<" }
+      state: { quote_open: true }
+  - event: { type: key, keycode: 222, modifiers: 5 }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "\"" }
+      state: { quote_open: true }
+  - event: { type: text, text: "\"" }
+    expect:
+      handled: true
+      commands:
+        - { type: commit, text: "”" }
+      state: { quote_open: false }
+  - composition: "ni'hao"
+    event: { type: key, keycode: 188, modifiers: 4 }
+    expect:
+      handled: false
+      commands: []
+      workspace:
+        - { k: inline_text, v: "," }
+        - { k: inline_raw, v: "," }
+  - composition: "ni'hao"
+    event: { type: key, keycode: 49, modifiers: 5 }
+    expect:
+      handled: false
+      commands: []
+      workspace:
+        - { k: inline_text, v: "!" }
+        - { k: inline_raw, v: "!" }
+  - event: { type: key, keycode: 32, modifiers: 4 }
+    workspace: { plugin/pime-keymap-default/inline_text: " " }
+    expect:
+      handled: false
+      commands: []

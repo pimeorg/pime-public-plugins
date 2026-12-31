@@ -261,7 +261,12 @@ PIME_EXPORT pime_status pime_process(const uint8_t* in, uint32_t in_len,
                 const char c = alt_txt[0];
                 const bool is_alpha =
                     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-                if (!is_alpha) sym = c;
+                if (!is_alpha) {
+                    const char unshifted_sym = alt_symbol_for_key(keycode, false);
+                    if (sym == 0 || !alt_shifted || c != unshifted_sym) {
+                        sym = c;
+                    }
+                }
             }
             if (sym != 0) {
                 const int idig = (sym >= '0' && sym <= '9') ? (sym - '0') : -1;

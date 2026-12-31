@@ -3,12 +3,12 @@ api: 1
 id: pinyin
 name: 拼音
 description: 全拼默认（桌面 · V4 神经整句 + 百万词库）
-version: 2.2.7
+version: 2.2.8
 chain: pinyin.cbor
 plugins:
-  - { id: pime-keymap-default, version: 1.5.2 }
-  - { id: pime-punctuation-zh, version: 2.4.1 }
-  - { id: pime-pinyin-parse, version: 1.10.3 }
+  - { id: pime-keymap-default, version: 1.5.3 }
+  - { id: pime-punctuation-zh, version: 2.5.0 }
+  - { id: pime-pinyin-parse, version: 1.10.4 }
   - { id: pime-shape-parse, version: 1.0.2 }
   - { id: pime-special-candidates, version: 1.0.3 }
   - { id: pime-shortcuts, version: 1.0.3 }

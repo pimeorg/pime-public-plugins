@@ -23,3 +23,23 @@ steps:
       handled: false
       workspace:
         - { k: inline_text, v: "-" }
+  - event: { type: key, keycode: 188, modifiers: 4, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "," }
+  - event: { type: key, keycode: 188, modifiers: 5, text: ",", action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "<" }
+  - event: { type: key, keycode: 49, modifiers: 5, text: "1", action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "!" }
+  - event: { type: key, keycode: 191, modifiers: 5, action: 0 }
+    expect:
+      handled: false
+      workspace:
+        - { k: inline_text, v: "?" }
